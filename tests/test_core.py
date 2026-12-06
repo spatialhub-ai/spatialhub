@@ -14,6 +14,7 @@ from spatialhub.core.runtime import (
     resolve_execution_providers,
     resolve_model_path,
 )
+from spatialhub.core.tensor import DeviceTensor
 
 
 class TestResolveModelPath:
@@ -353,12 +354,15 @@ def _create_mock_session(input_names: list[str], output_names: list[str], run_si
     mock_binding.bind_ortvalue_input.side_effect = bind_ortvalue_input
 
     def run_with_iobinding(binding):
+        import numpy as np
+
         results = run_side_effect(output_names, bound_inputs)
         out_mocks = []
         for res in results:
-            m = MagicMock()
-            m.numpy.return_value = res
-            out_mocks.append(m)
+            if isinstance(res, ort.OrtValue):
+                out_mocks.append(res)
+            else:
+                out_mocks.append(ort.OrtValue.ortvalue_from_numpy(np.asarray(res), "cpu", 0))
         mock_binding.get_outputs.return_value = out_mocks
 
     session.io_binding.return_value = mock_binding
@@ -399,7 +403,8 @@ class TestIOBindingMockSession:
         }
         res = wrapped.run(feed)
         assert "out_sum" in res
-        np.testing.assert_array_equal(res["out_sum"], np.array([4.0, 6.0], dtype=np.float32))
+        assert isinstance(res["out_sum"], DeviceTensor)
+        np.testing.assert_array_equal(res["out_sum"].numpy(), np.array([4.0, 6.0], dtype=np.float32))
 
     def test_bind_input_and_clear_binding(self):
         import numpy as np
@@ -414,7 +419,8 @@ class TestIOBindingMockSession:
         wrapped.bind_output("out_mul", device="cpu")
         res = wrapped.run()
         assert "out_mul" in res
-        np.testing.assert_array_equal(res["out_mul"], np.array([10.0, 20.0], dtype=np.float32))
+        assert isinstance(res["out_mul"], DeviceTensor)
+        np.testing.assert_array_equal(res["out_mul"].numpy(), np.array([10.0, 20.0], dtype=np.float32))
 
         wrapped.clear_binding()
 
@@ -424,11 +430,14 @@ class TestIOBindingMockSession:
         mock_sess = _create_mock_session(["in_a"], ["out_a"], lambda outs, feed: [np.zeros(1)])
         wrapped = IOBindingRunner(mock_sess)
 
-        with pytest.raises(TypeError, match="Unsupported input tensor type"):
+        with pytest.raises(TypeError, match="Expected DeviceTensor, np.ndarray, or ort.OrtValue"):
             wrapped.bind_input("in_a", "invalid_string_input")
 
-        with pytest.raises(ValueError, match="shape and dtype must be specified"):
-            wrapped.bind_input("in_a", 12345678)  # missing shape/dtype for raw pointer
+        with pytest.raises(TypeError, match="Expected DeviceTensor, np.ndarray, or ort.OrtValue"):
+            wrapped.bind_input("in_a", 12345678)
+
+        with pytest.raises(TypeError, match="Expected DeviceTensor, np.ndarray, or ort.OrtValue"):
+            wrapped.bind_input("in_a", True)
 
     def test_bind_output_buffer_validation(self):
         import numpy as np
@@ -436,7 +445,7 @@ class TestIOBindingMockSession:
         mock_sess = _create_mock_session(["in_a"], ["out_a"], lambda outs, feed: [np.zeros(1)])
         wrapped = IOBindingRunner(mock_sess)
 
-        with pytest.raises(ValueError, match="shape and dtype must be specified"):
+        with pytest.raises(TypeError, match="Unsupported output buffer type"):
             wrapped.bind_output("out_a", buffer=12345678)
         assert len(wrapped._bound_output_names) == 0
 
@@ -444,17 +453,20 @@ class TestIOBindingMockSession:
             wrapped.bind_output("out_a", buffer="invalid_buffer_type")
         assert len(wrapped._bound_output_names) == 0
 
+        with pytest.raises(TypeError, match="Unsupported output buffer type: bool"):
+            wrapped.bind_output("out_a", buffer=False)
+        assert len(wrapped._bound_output_names) == 0
+
+        ov_out = ort.OrtValue.ortvalue_from_numpy(np.zeros((1,), dtype=np.float32), "cpu", 0)
+        with pytest.raises(TypeError, match="Unsupported output buffer type: OrtValue"):
+            wrapped.bind_output("out_a", buffer=ov_out)
+        assert len(wrapped._bound_output_names) == 0
+
     def test_device_validation_on_bind_methods(self):
         import numpy as np
 
         mock_sess = _create_mock_session(["in_a"], ["out_a"], lambda outs, feed: [np.zeros(1)])
         wrapped = IOBindingRunner(mock_sess)
-
-        with pytest.raises(ValueError, match="Invalid device 'vulkan'"):
-            wrapped.bind_input("in_a", np.zeros(1), device="vulkan")
-
-        with pytest.raises(ValueError, match="Invalid device ''"):
-            wrapped.bind_input("in_a", np.zeros(1), device="")
 
         with pytest.raises(ValueError, match="Invalid device 'metal'"):
             wrapped.bind_output("out_a", device="metal")
@@ -467,18 +479,6 @@ class TestIOBindingMockSession:
 
         with pytest.raises(ValueError, match="Invalid device ''"):
             wrapped.run({"in_a": np.zeros(1)}, output_device="")
-
-    def test_bool_type_rejection_for_memory_pointer(self):
-        import numpy as np
-
-        mock_sess = _create_mock_session(["in_a"], ["out_a"], lambda outs, feed: [np.zeros(1)])
-        wrapped = IOBindingRunner(mock_sess)
-
-        with pytest.raises(TypeError, match="Unsupported input tensor type: bool"):
-            wrapped.bind_input("in_a", True, shape=(1,), dtype=np.float32)
-
-        with pytest.raises(TypeError, match="Unsupported output buffer type: bool"):
-            wrapped.bind_output("out_a", buffer=False, shape=(1,), dtype=np.float32)
 
     def test_sync_flag_invokes_synchronize_outputs(self):
         import numpy as np
@@ -517,8 +517,196 @@ class TestIOBindingMockSession:
         wrapped.bind_input("in_b", np.array([2.0], dtype=np.float32))
 
         out = wrapped.run()
-        np.testing.assert_array_equal(out["out_b"], np.array([2.0], dtype=np.float32))
-        np.testing.assert_array_equal(out["out_a"], np.array([1.0], dtype=np.float32))
+        np.testing.assert_array_equal(out["out_b"].numpy(), np.array([2.0], dtype=np.float32))
+        np.testing.assert_array_equal(out["out_a"].numpy(), np.array([1.0], dtype=np.float32))
+
+    def test_device_tensor_input_bindings(self):
+        import numpy as np
+
+        mock_sess = _create_mock_session(["in_a"], ["out_a"], lambda outs, feed: [np.zeros((1, 3), dtype=np.float32)])
+        wrapped = IOBindingRunner(mock_sess)
+
+        cpu_dt = DeviceTensor.from_numpy(np.array([[1.0, 2.0, 3.0]], dtype=np.float32))
+        wrapped.bind_input("in_a", cpu_dt)
+        assert wrapped.io_binding.bind_cpu_input.call_count == 1
+        assert "in_a" in wrapped._pinned_inputs
+        assert wrapped._pinned_inputs["in_a"][0] is cpu_dt
+
+        # overwriting the same node replaces rather than accumulating _pinned_inputs
+        cpu_dt2 = DeviceTensor.from_numpy(np.array([[9.0, 8.0, 7.0]], dtype=np.float32))
+        wrapped.bind_input("in_a", cpu_dt2)
+        assert len(wrapped._pinned_inputs) == 1
+        assert wrapped._pinned_inputs["in_a"][0] is cpu_dt2
+
+        wrapped.clear_binding()
+        assert wrapped._pinned_inputs == {}
+        assert wrapped._last_input_sigs is None
+
+        ov = ort.OrtValue.ortvalue_from_numpy(np.array([[4.0, 5.0, 6.0]], dtype=np.float32), "cpu", 0)
+        ov_dt = DeviceTensor.from_ortvalue(ov)
+        wrapped.bind_input("in_a", ov_dt)
+        wrapped.io_binding.bind_ortvalue_input.assert_called_once_with("in_a", ov)
+        assert wrapped._pinned_inputs["in_a"] is ov_dt
+
+        cuda_ptr_dt = DeviceTensor.from_pointer(0x2000, shape=(2, 3), dtype=np.float32, device="cuda", device_id=1)
+        cuda_slice = cuda_ptr_dt[1:2]
+        wrapped.bind_input("in_a", cuda_slice)
+        wrapped.io_binding.bind_input.assert_called_once_with(
+            name="in_a",
+            device_type="cuda",
+            device_id=1,
+            element_type=np.float32,
+            shape=[1, 3],
+            buffer_ptr=0x2000 + 3 * 4,
+        )
+        assert wrapped._pinned_inputs["in_a"] is cuda_slice
+
+        class Buffer:
+            def read_into(self, buffer, size=-1, offset=0, write_offset=0):
+                src = np.array([[7.0, 8.0, 9.0]], dtype=np.float32).tobytes()
+                memoryview(buffer).cast("B")[write_offset : write_offset + len(src)] = src
+
+        gl_dt = DeviceTensor.from_gl(Buffer(), shape=(1, 3), dtype=np.float32)
+        wrapped.bind_input("in_a", gl_dt)
+        assert wrapped.io_binding.bind_cpu_input.call_count == 3
+        np.testing.assert_array_equal(wrapped.io_binding.bind_cpu_input.call_args[0][1], np.array([[7.0, 8.0, 9.0]], dtype=np.float32))
+
+    def test_device_tensor_output_binding_and_validation(self):
+        import numpy as np
+
+        mock_sess = _create_mock_session(["in_a"], ["out_a"], lambda outs, feed: [np.zeros(1, dtype=np.float32)])
+        wrapped = IOBindingRunner(mock_sess)
+
+        cuda_ptr_out = DeviceTensor.from_pointer(0x4000, shape=(1, 4), dtype=np.float32, device="cuda", device_id=1)
+        wrapped.bind_output("out_a", buffer=cuda_ptr_out)
+        wrapped.io_binding.bind_output.assert_called_once_with(
+            name="out_a",
+            device_type="cuda",
+            device_id=1,
+            element_type=np.float32,
+            shape=[1, 4],
+            buffer_ptr=0x4000,
+        )
+        assert wrapped._bound_output_targets["out_a"] == ("cuda", 1)
+        assert wrapped._pinned_outputs["out_a"] is cuda_ptr_out
+        assert wrapped._outputs_user_bound is True
+
+        ov_out = ort.OrtValue.ortvalue_from_numpy(np.zeros((1, 4), dtype=np.float32), "cpu", 0)
+        ov_out_dt = DeviceTensor.from_ortvalue(ov_out)
+        wrapped.clear_binding()
+        assert wrapped._outputs_user_bound is False
+        wrapped.bind_output("out_a", buffer=ov_out_dt)
+        wrapped.io_binding.bind_ortvalue_output.assert_called_once_with("out_a", ov_out)
+        assert wrapped._bound_output_targets["out_a"] == ("cpu", 0)
+        assert wrapped._pinned_outputs["out_a"] is ov_out_dt
+
+        # overwriting pre-bound output clears stale _pinned_outputs on failure cleanly
+        cpu_dt = DeviceTensor.from_numpy(np.zeros((1, 4), dtype=np.float32))
+        wrapped.clear_binding()
+        with pytest.raises(TypeError, match="Unsupported DeviceTensor backing"):
+            wrapped.bind_output("out_a", buffer=cpu_dt)
+        assert wrapped._bound_output_names == []
+        assert wrapped._pinned_outputs == {}
+        assert wrapped._bound_output_targets == {}
+        assert wrapped._outputs_user_bound is False
+
+        # failed ORT bind does not leak reference into _pinned_inputs or _pinned_outputs
+        wrapped.io_binding.bind_ortvalue_input.side_effect = RuntimeError("ort input fail")
+        with pytest.raises(RuntimeError, match="ort input fail"):
+            wrapped.bind_input("in_a", ov_out_dt)
+        assert wrapped._pinned_inputs == {}
+
+        wrapped.io_binding.bind_ortvalue_output.side_effect = RuntimeError("ort output fail")
+        with pytest.raises(RuntimeError, match="ort output fail"):
+            wrapped.bind_output("out_a", buffer=ov_out_dt)
+        assert wrapped._pinned_outputs == {}
+        assert wrapped._outputs_user_bound is False
+
+    def test_output_binding_reuse_and_invalidation(self):
+        import numpy as np
+
+        mock_sess = _create_mock_session(["in_a"], ["out_a"], lambda outs, feed: [feed["in_a"] + 1.0])
+        wrapped = IOBindingRunner(mock_sess)
+
+        arr1 = np.array([[1.0, 2.0]], dtype=np.float32)
+        arr2 = np.array([[3.0, 4.0]], dtype=np.float32)
+
+        wrapped.run({"in_a": arr1}, output_device="cpu")
+        assert wrapped.io_binding.clear_binding_outputs.call_count == 1
+        assert wrapped.io_binding.bind_output.call_count == 1
+
+        # matching signature reuses bound outputs
+        wrapped.run({"in_a": arr2}, output_device="cpu")
+        assert wrapped.io_binding.clear_binding_outputs.call_count == 1
+        assert wrapped.io_binding.bind_output.call_count == 1
+
+        # changed input shape invalidates and rebinds outputs
+        arr3 = np.array([[1.0, 2.0, 3.0]], dtype=np.float32)
+        wrapped.run({"in_a": arr3}, output_device="cpu")
+        assert wrapped.io_binding.clear_binding_outputs.call_count == 2
+        assert wrapped.io_binding.bind_output.call_count == 2
+
+        # explicit reuse_output_bindings=False forces rebinding even on identical signature
+        wrapped.run({"in_a": arr3}, output_device="cpu", reuse_output_bindings=False)
+        assert wrapped.io_binding.clear_binding_outputs.call_count == 3
+        assert wrapped.io_binding.bind_output.call_count == 3
+
+        # changed output_device invalidates bound outputs
+        wrapped.run({"in_a": arr3}, output_device="cuda")
+        assert wrapped.io_binding.clear_binding_outputs.call_count == 4
+        assert wrapped.io_binding.bind_output.call_count == 4
+
+    def test_run_wraps_ort_value_as_device_tensor(self):
+        import numpy as np
+
+        def mock_run(out_names, feed):
+            return [ort.OrtValue.ortvalue_from_numpy(feed["in_a"] * 3.0, "cpu", 0)]
+
+        mock_sess = _create_mock_session(["in_a"], ["out_a"], mock_run)
+        wrapped = IOBindingRunner(mock_sess)
+
+        inp = DeviceTensor.from_numpy(np.array([2.0, 5.0], dtype=np.float32))
+        out = wrapped.run({"in_a": inp})
+
+        assert isinstance(out["out_a"], DeviceTensor)
+        assert out["out_a"].device == "cpu"
+        assert out["out_a"].device_id == 0
+        assert out["out_a"].ort_value is not None
+        np.testing.assert_array_equal(out["out_a"].numpy(), np.array([6.0, 15.0], dtype=np.float32))
+
+    def test_prebound_output_preserved_across_feed_dict_runs(self):
+        import numpy as np
+
+        mock_sess = _create_mock_session(["in_a"], ["out_a"], lambda outs, feed: [feed["in_a"] + 1.0])
+        wrapped = IOBindingRunner(mock_sess)
+
+        prebound_out = DeviceTensor.from_pointer(0x8000, shape=(1, 2), dtype=np.float32, device="cuda", device_id=1)
+        wrapped.bind_output("out_a", buffer=prebound_out)
+        assert wrapped.io_binding.bind_output.call_count == 1
+
+        wrapped.run({"in_a": np.array([[1.0, 2.0]], dtype=np.float32)})
+        wrapped.run({"in_a": np.array([[3.0, 4.0]], dtype=np.float32)})
+
+        # pre-bound output buffer must not be wiped or rebound by run(feed_dict=...)
+        assert wrapped.io_binding.clear_binding_outputs.call_count == 0
+        assert wrapped.io_binding.bind_output.call_count == 1
+        assert wrapped._pinned_outputs["out_a"] is prebound_out
+        assert wrapped._outputs_user_bound is True
+
+    def test_output_uses_per_output_device_id(self):
+        import numpy as np
+
+        def mock_run(out_names, feed):
+            return [ort.OrtValue.ortvalue_from_numpy(np.array([1.0], dtype=np.float32), "cpu", 0)]
+
+        mock_sess = _create_mock_session(["in_a"], ["out_a"], mock_run)
+        mock_sess.get_providers.return_value = ["CUDAExecutionProvider"]
+        wrapped = IOBindingRunner(mock_sess, device="cuda", device_id=1)
+
+        # CUDA:1 runner returning CPU output must tag device_id == 0 on CPU DeviceTensor
+        out = wrapped.run({"in_a": np.array([1.0], dtype=np.float32)}, output_device="cpu")
+        assert out["out_a"].device == "cpu"
+        assert out["out_a"].device_id == 0
 
 
 class TestIOBindingRealSession:
@@ -544,10 +732,12 @@ class TestIOBindingRealSession:
         b = np.zeros((1, 6, 160, 160), dtype=np.float32)
 
         feed = {"input_render_A": a, "input_real_B": b}
-        out = wrapped.run(feed, return_numpy=True)
+        out = wrapped.run(feed)
 
         assert "trans" in out
         assert "rot" in out
+        assert isinstance(out["trans"], DeviceTensor)
+        assert isinstance(out["rot"], DeviceTensor)
         assert out["trans"].shape == (1, 3)
         assert out["rot"].shape == (1, 3)
 
@@ -569,8 +759,48 @@ class TestIOBindingRealSession:
         wrapped.bind_output("trans", device="cpu")
         wrapped.bind_output("rot", device="cpu")
 
-        out = wrapped.run(return_numpy=True)
+        out = wrapped.run()
         assert "trans" in out
         assert "rot" in out
+        assert out["trans"].device == "cpu"
+        assert out["rot"].device == "cpu"
         assert out["trans"].shape == (1, 3)
         assert out["rot"].shape == (1, 3)
+
+    def test_cuda_device_tensor_sliced_io_and_output_reuse(self, refine_session):
+        import numpy as np
+
+        if "CUDAExecutionProvider" not in refine_session.get_providers():
+            pytest.skip("CUDAExecutionProvider is not active for this session")
+
+        wrapped = IOBindingRunner(refine_session, device="cuda")
+        a_host = np.zeros((2, 6, 160, 160), dtype=np.float32)
+        b_host = np.zeros((2, 6, 160, 160), dtype=np.float32)
+        a_host[1] = 0.25
+        b_host[1] = 0.5
+
+        dt_a_full = DeviceTensor.from_ortvalue(ort.OrtValue.ortvalue_from_numpy(a_host, "cuda", 0), device_id=0)
+        dt_b_full = DeviceTensor.from_ortvalue(ort.OrtValue.ortvalue_from_numpy(b_host, "cuda", 0), device_id=0)
+
+        # sliced CUDA DeviceTensor drops ort_value and binds via data_ptr() + byte_offset
+        dt_a = dt_a_full[1:2]
+        dt_b = dt_b_full[1:2]
+        assert dt_a.ort_value is None
+        assert dt_a.byte_offset > 0
+
+        feed = {"input_render_A": dt_a, "input_real_B": dt_b}
+        out1 = wrapped.run(feed, sync=True)
+
+        assert isinstance(out1["trans"], DeviceTensor)
+        assert isinstance(out1["rot"], DeviceTensor)
+        assert out1["trans"].device == "cuda"
+        assert out1["rot"].device == "cuda"
+        assert out1["trans"].shape == (1, 3)
+        assert out1["rot"].shape == (1, 3)
+        assert np.all(np.isfinite(out1["trans"].numpy()))
+        assert np.all(np.isfinite(out1["rot"].numpy()))
+
+        # second run with matching signature preserves output bindings cleanly
+        out2 = wrapped.run(feed, sync=True)
+        np.testing.assert_allclose(out2["trans"].numpy(), out1["trans"].numpy(), atol=1e-6)
+        np.testing.assert_allclose(out2["rot"].numpy(), out1["rot"].numpy(), atol=1e-6)

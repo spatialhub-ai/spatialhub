@@ -1,4 +1,3 @@
-from collections.abc import Sequence
 import logging
 import mmap
 from pathlib import Path
@@ -22,7 +21,15 @@ except ImportError:
 
 logger = logging.getLogger(__name__)
 
+from .tensor import DeviceTensor, as_device_tensor
+
 VALID_IO_DEVICES = {"cpu", "cuda"}
+_DIRECT_PTR_DEVICES = {"cuda"}
+_PROVIDER_TO_DEVICE: dict[str, str] = {
+    "cudaexecutionprovider": "cuda",
+    "tensorrtexecutionprovider": "cuda",
+    "cpuexecutionprovider": "cpu",
+}
 SUPPORTED_PROVIDER_SHORTHANDS = {"auto", "cpu", "cuda", "gpu"}
 ACCELERATED_PROVIDERS_PRIORITY = (
     "TensorrtExecutionProvider",
@@ -303,14 +310,12 @@ class IOBindingRunner:
             if dev not in VALID_IO_DEVICES:
                 raise ValueError(f"Invalid device '{device}'. Supported devices are: {sorted(VALID_IO_DEVICES)}")
             self.device = dev
-        elif "cuda" in active_provider.lower() or "tensorrt" in active_provider.lower():
-            self.device = "cuda"
         else:
-            self.device = "cpu"
+            self.device = _PROVIDER_TO_DEVICE.get(active_provider.lower(), "cpu")
 
         if device_id is not None:
             self.device_id = int(device_id)
-        elif self.device == "cuda":
+        elif self.device in _DIRECT_PTR_DEVICES:
             prov_opts = session.get_provider_options().get(active_provider, {})
             try:
                 self.device_id = int(prov_opts.get("device_id", 0))
@@ -321,6 +326,11 @@ class IOBindingRunner:
 
         self.io_binding: ort.IOBinding = self.session.io_binding()
         self._bound_output_names: list[str] = []
+        self._bound_output_targets: dict[str, tuple[str, int]] = {}
+        self._outputs_user_bound: bool = False
+        self._pinned_inputs: dict[str, Any] = {}
+        self._pinned_outputs: dict[str, Any] = {}
+        self._last_input_sigs: dict[str, tuple[Any, ...]] | None = None
 
     def _resolve_device(self, device: str | None) -> str:
         """Resolve and validate memory target device against supported devices."""
@@ -329,11 +339,26 @@ class IOBindingRunner:
             raise ValueError(f"Invalid device '{device}'. Supported devices are: {sorted(VALID_IO_DEVICES)}")
         return dev
 
+    def _default_device_id(self, device: str, device_id: int | None = None) -> int:
+        """Return device ordinal for target ORT device, defaulting CPU to 0."""
+        if device_id is not None:
+            return int(device_id)
+        return 0 if device == "cpu" else self.device_id
+
+    def _input_signature(self, val: DeviceTensor) -> tuple[Any, ...]:
+        """Extract immutable signature describing input shape, dtype, and device residency."""
+        return (val.shape, val.dtype.str, val.device, val.device_id)
+
     def clear_binding(self) -> None:
-        """Clear all active input and output bindings on the session."""
+        """Clear all active input and output bindings and release pinned buffer references."""
         self.io_binding.clear_binding_inputs()
         self.io_binding.clear_binding_outputs()
         self._bound_output_names.clear()
+        self._bound_output_targets.clear()
+        self._outputs_user_bound = False
+        self._pinned_inputs.clear()
+        self._pinned_outputs.clear()
+        self._last_input_sigs = None
 
     def synchronize_inputs(self) -> None:
         """Synchronize upstream compute streams before reading bound inputs."""
@@ -346,171 +371,168 @@ class IOBindingRunner:
     def bind_input(
         self,
         name: str,
-        tensor: np.ndarray | ort.OrtValue | int,
-        device: str | None = None,
-        device_id: int | None = None,
-        shape: Sequence[int] | None = None,
-        dtype: type | np.dtype | None = None,
+        tensor: DeviceTensor | np.ndarray | ort.OrtValue,
     ) -> None:
-        """Bind an input tensor to device memory or host pinned memory.
-
-        Note:
-            device and device_id only apply when binding raw memory pointers (int).
-            OrtValue instances retain their intrinsic device placement, and NumPy
-            arrays always bind on host CPU memory via ORT's memory arena.
+        """Bind an input tensor to ONNX Runtime device or host memory.
 
         Args:
             name: Model input node identifier name.
-            tensor: Input data as OrtValue, memory pointer address (int), or NumPy array.
-            device: Target memory device ('cuda' or 'cpu'). Defaults to session device.
-            device_id: GPU device ordinal. Defaults to session device_id.
-            shape: Explicit tensor shape sequence required when binding raw memory pointers.
-            dtype: Element data type required when binding raw memory pointers.
+            tensor: Input data as DeviceTensor, NumPy array, or ONNX Runtime OrtValue.
 
         Raises:
-            ValueError: If input node name is unknown, or if shape/dtype is missing for raw pointers.
+            ValueError: If input node name is unknown.
             TypeError: If input tensor type is unsupported.
         """
         if name not in self.input_names:
             raise ValueError(f"Unknown input node '{name}'. Valid model inputs are: {self.input_names}")
 
-        target_device = self._resolve_device(device)
-        target_device_id = self.device_id if device_id is None else device_id
+        dt = as_device_tensor(tensor)
 
-        # Native OrtValue input
-        if isinstance(tensor, ort.OrtValue):
-            self.io_binding.bind_ortvalue_input(name, tensor)
+        if dt.ort_value is not None:
+            self.io_binding.bind_ortvalue_input(name, dt.ort_value)
+            self._pinned_inputs[name] = dt
             return
 
-        # Raw memory pointer address (e.g., from CUDA / OpenGL interop)
-        if isinstance(tensor, int) and not isinstance(tensor, bool):
-            if shape is None or dtype is None:
-                raise ValueError("shape and dtype must be specified when binding a raw buffer pointer.")
-            np_dtype = np.dtype(dtype)
+        if dt.device in _DIRECT_PTR_DEVICES:
             self.io_binding.bind_input(
                 name=name,
-                device_type=target_device,
-                device_id=target_device_id,
-                element_type=np_dtype.type,
-                shape=list(shape),
-                buffer_ptr=tensor,
+                device_type=dt.device,
+                device_id=dt.device_id,
+                element_type=dt.dtype.type,
+                shape=list(dt.shape),
+                buffer_ptr=dt.data_ptr(),
             )
+            self._pinned_inputs[name] = dt
             return
 
-        # NumPy array input (originates on host memory)
-        if isinstance(tensor, np.ndarray):
-            contig_tensor = np.ascontiguousarray(tensor)
-            self.io_binding.bind_cpu_input(name, contig_tensor)
-            return
-
-        raise TypeError(f"Unsupported input tensor type: {type(tensor).__name__}")
+        contig_tensor = np.ascontiguousarray(dt.numpy())
+        self.io_binding.bind_cpu_input(name, contig_tensor)
+        self._pinned_inputs[name] = (dt, contig_tensor)
 
     def bind_output(
         self,
         name: str,
         device: str | None = None,
         device_id: int | None = None,
-        shape: Sequence[int] | None = None,
-        dtype: type | np.dtype | None = None,
-        buffer: ort.OrtValue | int | None = None,
+        buffer: DeviceTensor | None = None,
     ) -> None:
         """Pre-allocate or bind model output node in target device memory.
 
         Args:
             name: Model output node identifier name.
             device: Target memory device ('cuda' for GPU residency, 'cpu' for host memory).
-            device_id: GPU device ordinal. Defaults to session device_id.
-            shape: Explicit tensor shape sequence required when binding raw memory pointers.
-            dtype: Element data type required when binding raw memory pointers.
-            buffer: Pre-allocated OrtValue or raw memory pointer address (int).
+                Used when buffer is None.
+            device_id: GPU device ordinal. Defaults to session device_id (0 for CPU).
+                Used when buffer is None.
+            buffer: Optional pre-allocated DeviceTensor backed by an OrtValue or CUDA pointer.
 
         Raises:
-            ValueError: If output node name is unknown, or if shape/dtype is missing for raw pointers.
-            TypeError: If buffer type is unsupported.
+            ValueError: If output node name is unknown or target device is invalid.
+            TypeError: If buffer type or backing storage is unsupported.
         """
         if name not in self.output_names:
             raise ValueError(f"Unknown output node '{name}'. Valid model outputs are: {self.output_names}")
 
         target_device = self._resolve_device(device)
-        target_device_id = self.device_id if device_id is None else device_id
+        target_device_id = self._default_device_id(target_device, device_id)
 
-        # Pre-allocated OrtValue output buffer
-        if isinstance(buffer, ort.OrtValue):
-            self.io_binding.bind_ortvalue_output(name, buffer)
-            if name not in self._bound_output_names:
-                self._bound_output_names.append(name)
-            return
-
-        # Raw memory pointer address (e.g., from CUDA / OpenGL interop)
-        if isinstance(buffer, int) and not isinstance(buffer, bool):
-            if shape is None or dtype is None:
-                raise ValueError("shape and dtype must be specified when binding a raw buffer pointer.")
-            np_dtype = np.dtype(dtype)
+        if buffer is not None:
+            if not isinstance(buffer, DeviceTensor):
+                raise TypeError(
+                    f"Unsupported output buffer type: {type(buffer).__name__}. "
+                    "Expected DeviceTensor or None."
+                )
+            if buffer.ort_value is not None:
+                resolved_dev = buffer.device if buffer.device in VALID_IO_DEVICES else target_device
+                resolved_dev_id = 0 if resolved_dev == "cpu" else buffer.device_id
+                self.io_binding.bind_ortvalue_output(name, buffer.ort_value)
+            elif buffer.device in _DIRECT_PTR_DEVICES:
+                resolved_dev = buffer.device
+                resolved_dev_id = buffer.device_id
+                self.io_binding.bind_output(
+                    name=name,
+                    device_type=buffer.device,
+                    device_id=buffer.device_id,
+                    element_type=buffer.dtype.type,
+                    shape=list(buffer.shape),
+                    buffer_ptr=buffer.data_ptr(),
+                )
+            else:
+                raise TypeError(
+                    f"Unsupported DeviceTensor backing for pre-bound output on device='{buffer.device}'. "
+                    f"Expected an OrtValue-backed or direct-pointer-backed ({sorted(_DIRECT_PTR_DEVICES)}) DeviceTensor."
+                )
+            self._pinned_outputs[name] = buffer
+        else:
+            resolved_dev = target_device
+            resolved_dev_id = target_device_id
             self.io_binding.bind_output(
                 name=name,
                 device_type=target_device,
                 device_id=target_device_id,
-                element_type=np_dtype.type,
-                shape=list(shape),
-                buffer_ptr=buffer,
             )
-            if name not in self._bound_output_names:
-                self._bound_output_names.append(name)
-            return
+            self._pinned_outputs.pop(name, None)
 
-        if buffer is not None:
-            raise TypeError(
-                f"Unsupported output buffer type: {type(buffer).__name__}. "
-                "Expected ort.OrtValue, raw memory pointer address (int), or None."
-            )
-
-        # Standard ORT-managed device allocation
-        self.io_binding.bind_output(
-            name=name,
-            device_type=target_device,
-            device_id=target_device_id,
-        )
         if name not in self._bound_output_names:
             self._bound_output_names.append(name)
+        self._bound_output_targets[name] = (resolved_dev, resolved_dev_id)
+        self._outputs_user_bound = True
 
     def run(
         self,
-        feed_dict: dict[str, np.ndarray | ort.OrtValue] | None = None,
-        return_numpy: bool = True,
+        feed_dict: dict[str, DeviceTensor | np.ndarray | ort.OrtValue] | None = None,
         output_device: str | None = None,
         sync: bool = False,
-    ) -> dict[str, np.ndarray | ort.OrtValue]:
-        """Execute forward model inference using bound memory resources.
-
-        Note:
-            Passing a non-None feed_dict operates in stateless mode and resets
-            active bindings. To execute a pre-bound pipeline with persistent
-            GPU buffers, call bind_input() and bind_output() once at startup
-            and call run() with feed_dict=None.
+        reuse_output_bindings: bool = True,
+    ) -> dict[str, DeviceTensor]:
+        """Execute forward model inference and return DeviceTensor outputs.
 
         Args:
-            feed_dict: Optional mapping of input names to arrays or OrtValues.
-            return_numpy: Whether to convert output OrtValues to NumPy arrays (default: True).
-            output_device: Target memory device for model outputs ('cuda' or 'cpu').
-                If None, defaults to 'cpu' when return_numpy=True, or session device otherwise.
+            feed_dict: Optional mapping of input names to DeviceTensors, NumPy arrays, or OrtValues.
+            output_device: Target memory device for auto-bound outputs ('cuda' or 'cpu').
+                Defaults to the runner's session device.
             sync: Whether to synchronize GPU output streams before returning (default: False).
-                Recommended when return_numpy=False and outputs are read immediately on another stream.
+            reuse_output_bindings: When True and outputs are not user pre-bound via bind_output(), keeps
+                auto-bound output descriptors across runs with matching input signatures and output_device
+                to skip Python re-bind calls. Set False to rebind auto outputs on every run. User bindings
+                set via bind_output() are always preserved across feed_dict runs until clear_binding().
 
         Returns:
-            Dictionary mapping output node names to NumPy arrays or OrtValues.
+            Dictionary mapping output node names to DeviceTensor instances.
         """
-        target_out_dev = self._resolve_device(output_device) if output_device is not None else ("cpu" if return_numpy else self.device)
+        target_out_dev = self._resolve_device(output_device)
 
         if feed_dict is not None:
-            self.clear_binding()
-            for name, val in feed_dict.items():
-                self.bind_input(name, val)
+            normalized_feed = {name: as_device_tensor(val) for name, val in feed_dict.items()}
+            current_sigs = {name: self._input_signature(dt) for name, dt in normalized_feed.items()}
+            self.io_binding.clear_binding_inputs()
+            self._pinned_inputs.clear()
+            for name, dt in normalized_feed.items():
+                self.bind_input(name, dt)
 
-            for name in self.output_names:
-                self.bind_output(name, device=target_out_dev)
+            if not self._outputs_user_bound:
+                target_out_id = self._default_device_id(target_out_dev)
+                expected_targets = {name: (target_out_dev, target_out_id) for name in self.output_names}
+                need_rebind_outputs = (
+                    not reuse_output_bindings
+                    or not self._bound_output_names
+                    or self._bound_output_targets != expected_targets
+                    or current_sigs != self._last_input_sigs
+                )
+                if need_rebind_outputs:
+                    self.io_binding.clear_binding_outputs()
+                    self._bound_output_names.clear()
+                    self._bound_output_targets.clear()
+                    self._pinned_outputs.clear()
+                    for name in self.output_names:
+                        self.bind_output(name, device=target_out_dev)
+                    self._outputs_user_bound = False
+
+            self._last_input_sigs = current_sigs
         elif not self._bound_output_names:
             for name in self.output_names:
                 self.bind_output(name, device=target_out_dev)
+            self._outputs_user_bound = False
 
         self.session.run_with_iobinding(self.io_binding)
 
@@ -518,13 +540,11 @@ class IOBindingRunner:
             self.synchronize_outputs()
 
         ort_outputs = self.io_binding.get_outputs()
-        out_dict: dict[str, np.ndarray | ort.OrtValue] = {}
+        out_dict: dict[str, DeviceTensor] = {}
+        default_out_target = (target_out_dev, self._default_device_id(target_out_dev))
         for i, name in enumerate(self._bound_output_names):
             val = ort_outputs[i]
-            if return_numpy:
-                arr = val.numpy()
-                out_dict[name] = arr.copy() if val.device_name().lower() == "cpu" else arr
-            else:
-                out_dict[name] = val
+            _, out_device_id = self._bound_output_targets.get(name, default_out_target)
+            out_dict[name] = DeviceTensor.from_ortvalue(val, device_id=out_device_id)
         return out_dict
 

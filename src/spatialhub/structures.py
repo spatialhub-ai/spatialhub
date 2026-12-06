@@ -7,7 +7,48 @@ from typing import ClassVar, Literal
 
 import numpy as np
 
+from .core.tensor import DeviceTensor
 from .utils.validation import validate_array
+
+
+def _promote_leading_dim(arr: np.ndarray | DeviceTensor) -> np.ndarray | DeviceTensor:
+    """Prepend a leading singleton batch dimension to an array or DeviceTensor."""
+    if isinstance(arr, DeviceTensor):
+        return arr.unsqueeze_batch()
+    return arr[np.newaxis, ...]
+
+
+def _slice_with_batch(
+    arr: np.ndarray | DeviceTensor,
+    index: int | slice | np.ndarray,
+) -> np.ndarray | DeviceTensor:
+    """Slice along the leading dimension while preserving batch rank on integer indexing."""
+    sliced = arr[index]
+    if isinstance(index, (int, np.integer)) and not isinstance(index, (bool, np.bool_)):
+        return _promote_leading_dim(sliced)
+    return sliced
+
+
+def _to_cpu_array(arr: np.ndarray | DeviceTensor | None) -> np.ndarray | None:
+    """Materialize a DeviceTensor as a host NumPy array, leaving NumPy arrays and None unchanged."""
+    if isinstance(arr, DeviceTensor):
+        return arr.numpy()
+    return arr
+
+
+def _slice_names(names: list[str] | None, index: int | slice | np.ndarray) -> list[str] | None:
+    """Slice an optional string label list in sync with batch indexing."""
+    if names is None:
+        return None
+    if isinstance(index, (int, np.integer)) and not isinstance(index, (bool, np.bool_)):
+        return [names[int(index)]]
+    if isinstance(index, slice):
+        return names[index]
+    if isinstance(index, np.ndarray) and np.issubdtype(index.dtype, np.bool_):
+        return [name for name, keep in zip(names, index) if keep]
+    if isinstance(index, list) and len(index) > 0 and isinstance(index[0], (bool, np.bool_)):
+        return [name for name, keep in zip(names, index) if keep]
+    return [names[int(i)] for i in index]
 
 
 @dataclass
@@ -27,7 +68,7 @@ class _BatchedArray:
         arr = getattr(self, self._array_field)
         validate_array(self._array_field, arr, ndim=(2, 3), shape_suffix=self._shape_suffix, dtype=np.floating,)
         if arr.ndim == 2:
-            setattr(self, self._array_field, arr[np.newaxis, ...])
+            setattr(self, self._array_field, _promote_leading_dim(arr))
 
     def __len__(self) -> int:
         """Return the batch size along the leading dimension."""
@@ -43,10 +84,12 @@ class _BatchedArray:
             A new instance of the same class containing the sliced array.
         """
         arr = getattr(self, self._array_field)
-        sliced = arr[index]
-        if isinstance(index, int):
-            sliced = sliced[np.newaxis, ...]
-        return self.__class__(**{self._array_field: sliced})
+        return self.__class__(**{self._array_field: _slice_with_batch(arr, index)})
+
+    def cpu(self):
+        """Return an instance with its underlying array materialized on CPU."""
+        arr = getattr(self, self._array_field)
+        return self.__class__(**{self._array_field: _to_cpu_array(arr)})
 
 
 @dataclass
@@ -58,7 +101,7 @@ class RigidTransform3D(_BatchedArray):
             3D homogeneous coordinates between reference frames.
     """
 
-    matrix: np.ndarray
+    matrix: np.ndarray | DeviceTensor
     _array_field: ClassVar[str] = "matrix"
     _shape_suffix: ClassVar[tuple[int, ...]] = (4, 4)
 
@@ -72,7 +115,7 @@ class CameraIntrinsics(_BatchedArray):
             coordinates to 2D homogeneous pixel coordinates.
     """
 
-    matrix: np.ndarray
+    matrix: np.ndarray | DeviceTensor
     _array_field: ClassVar[str] = "matrix"
     _shape_suffix: ClassVar[tuple[int, ...]] = (3, 3)
 
@@ -98,7 +141,7 @@ class BoundingBox3D(_BatchedArray):
             eight 3D vertices per box.
     """
 
-    corners: np.ndarray
+    corners: np.ndarray | DeviceTensor
     _array_field: ClassVar[str] = "corners"
     _shape_suffix: ClassVar[tuple[int, ...]] = (8, 3)
 
@@ -113,9 +156,9 @@ class KeypointMatches:
         confidence: Match confidence scores of shape (N,) in [0.0, 1.0].
     """
 
-    keypoints_a: np.ndarray
-    keypoints_b: np.ndarray
-    confidence: np.ndarray
+    keypoints_a: np.ndarray | DeviceTensor
+    keypoints_b: np.ndarray | DeviceTensor
+    confidence: np.ndarray | DeviceTensor
 
     def __post_init__(self) -> None:
         """Validate keypoint coordinates, confidence array dimensions, and dtypes."""
@@ -141,19 +184,18 @@ class KeypointMatches:
         Returns:
             A new KeypointMatches instance with sliced correspondences.
         """
-        kpts_a = self.keypoints_a[index]
-        kpts_b = self.keypoints_b[index]
-        conf = self.confidence[index]
-
-        if isinstance(index, int):
-            kpts_a = kpts_a[np.newaxis, ...]
-            kpts_b = kpts_b[np.newaxis, ...]
-            conf = conf[np.newaxis, ...]
-
         return KeypointMatches(
-            keypoints_a=kpts_a,
-            keypoints_b=kpts_b,
-            confidence=conf,
+            keypoints_a=_slice_with_batch(self.keypoints_a, index),
+            keypoints_b=_slice_with_batch(self.keypoints_b, index),
+            confidence=_slice_with_batch(self.confidence, index),
+        )
+
+    def cpu(self) -> KeypointMatches:
+        """Return a KeypointMatches instance with all arrays materialized on CPU."""
+        return KeypointMatches(
+            keypoints_a=_to_cpu_array(self.keypoints_a),
+            keypoints_b=_to_cpu_array(self.keypoints_b),
+            confidence=_to_cpu_array(self.confidence),
         )
 
 
@@ -169,33 +211,33 @@ class DepthMap:
         extrinsics: Optional camera extrinsic transformation matrices in SE(3).
     """
 
-    depth: np.ndarray
-    confidence: np.ndarray | None = None
+    depth: np.ndarray | DeviceTensor
+    confidence: np.ndarray | DeviceTensor | None = None
     depth_type: Literal["metric", "relative", "inverse", "disparity"] = "metric"
-    intrinsics: CameraIntrinsics | np.ndarray | None = None
-    extrinsics: CameraExtrinsics | np.ndarray | None = None
+    intrinsics: CameraIntrinsics | np.ndarray | DeviceTensor | None = None
+    extrinsics: CameraExtrinsics | np.ndarray | DeviceTensor | None = None
 
     def __post_init__(self) -> None:
         """Validate array dimensions, dtypes, and standardize the leading batch dimension."""
         validate_array("depth", self.depth, ndim=(2, 3), dtype=np.floating)
         if self.depth.ndim == 2:
-            self.depth = self.depth[np.newaxis, ...]
+            self.depth = _promote_leading_dim(self.depth)
 
         if self.confidence is not None:
             validate_array("confidence", self.confidence, ndim=(2, 3), dtype=np.floating)
             if self.confidence.ndim == 2:
-                self.confidence = self.confidence[np.newaxis, ...]
+                self.confidence = _promote_leading_dim(self.confidence)
             if self.confidence.shape != self.depth.shape:
                 raise ValueError(
                     f"confidence shape {self.confidence.shape} must match depth shape {self.depth.shape}"
                 )
 
         if self.intrinsics is not None:
-            if isinstance(self.intrinsics, np.ndarray):
+            if isinstance(self.intrinsics, (np.ndarray, DeviceTensor)):
                 self.intrinsics = CameraIntrinsics(self.intrinsics)
             elif not isinstance(self.intrinsics, CameraIntrinsics):
                 raise TypeError(
-                    f"intrinsics must be CameraIntrinsics, np.ndarray, or None, got {type(self.intrinsics).__name__}"
+                    f"intrinsics must be CameraIntrinsics, np.ndarray, DeviceTensor, or None, got {type(self.intrinsics).__name__}"
                 )
             if len(self.intrinsics) != len(self.depth):
                 raise ValueError(
@@ -203,11 +245,11 @@ class DepthMap:
                 )
 
         if self.extrinsics is not None:
-            if isinstance(self.extrinsics, np.ndarray):
+            if isinstance(self.extrinsics, (np.ndarray, DeviceTensor)):
                 self.extrinsics = CameraExtrinsics(self.extrinsics)
             elif not isinstance(self.extrinsics, CameraExtrinsics):
                 raise TypeError(
-                    f"extrinsics must be CameraExtrinsics, np.ndarray, or None, got {type(self.extrinsics).__name__}"
+                    f"extrinsics must be CameraExtrinsics, np.ndarray, DeviceTensor, or None, got {type(self.extrinsics).__name__}"
                 )
             if len(self.extrinsics) != len(self.depth):
                 raise ValueError(
@@ -227,16 +269,8 @@ class DepthMap:
         Returns:
             A new DepthMap instance containing the sliced arrays.
         """
-        sliced_depth = self.depth[index]
-        if isinstance(index, int):
-            sliced_depth = sliced_depth[np.newaxis, ...]
-
-        sliced_conf = None
-        if self.confidence is not None:
-            sliced_conf = self.confidence[index]
-            if isinstance(index, int):
-                sliced_conf = sliced_conf[np.newaxis, ...]
-
+        sliced_depth = _slice_with_batch(self.depth, index)
+        sliced_conf = _slice_with_batch(self.confidence, index) if self.confidence is not None else None
         sliced_intrinsics = self.intrinsics[index] if self.intrinsics is not None else None
         sliced_extrinsics = self.extrinsics[index] if self.extrinsics is not None else None
 
@@ -246,6 +280,16 @@ class DepthMap:
             depth_type=self.depth_type,
             intrinsics=sliced_intrinsics,
             extrinsics=sliced_extrinsics,
+        )
+
+    def cpu(self) -> DepthMap:
+        """Return a DepthMap instance with all fields materialized on CPU."""
+        return DepthMap(
+            depth=_to_cpu_array(self.depth),
+            confidence=_to_cpu_array(self.confidence),
+            depth_type=self.depth_type,
+            intrinsics=self.intrinsics.cpu() if self.intrinsics is not None else None,
+            extrinsics=self.extrinsics.cpu() if self.extrinsics is not None else None,
         )
 
 
@@ -260,7 +304,7 @@ class FeatureEmbedding:
         l2_normalized: Whether embeddings are unit L2-normalized.
     """
 
-    features: np.ndarray
+    features: np.ndarray | DeviceTensor
     embedding_type: Literal["global", "dense"] = "global"
     l2_normalized: bool = False
 
@@ -290,13 +334,16 @@ class FeatureEmbedding:
         Returns:
             A new FeatureEmbedding instance containing sliced features.
         """
-        sliced_features = self.features[index]
-
-        if isinstance(index, int):
-            sliced_features = sliced_features[np.newaxis, ...]
-
         return FeatureEmbedding(
-            features=sliced_features,
+            features=_slice_with_batch(self.features, index),
+            embedding_type=self.embedding_type,
+            l2_normalized=self.l2_normalized,
+        )
+
+    def cpu(self) -> FeatureEmbedding:
+        """Return a FeatureEmbedding instance with features materialized on CPU."""
+        return FeatureEmbedding(
+            features=_to_cpu_array(self.features),
             embedding_type=self.embedding_type,
             l2_normalized=self.l2_normalized,
         )
@@ -314,28 +361,28 @@ class InstanceSegmentation:
         names: Optional class label names of length N.
     """
 
-    masks: np.ndarray
-    boxes: np.ndarray
-    scores: np.ndarray
-    ids: np.ndarray | None = None
+    masks: np.ndarray | DeviceTensor
+    boxes: np.ndarray | DeviceTensor
+    scores: np.ndarray | DeviceTensor
+    ids: np.ndarray | DeviceTensor | None = None
     names: list[str] | None = None
 
     def __post_init__(self) -> None:
         """Validate segmentation arrays, coordinate bounds, dtypes, and standardize batch dimensions."""
         validate_array("masks", self.masks, ndim=(2, 3), dtype=(np.bool_, np.integer))
         if self.masks.ndim == 2:
-            self.masks = self.masks[np.newaxis, ...]
+            self.masks = _promote_leading_dim(self.masks)
 
         validate_array("boxes", self.boxes, ndim=(1, 2), shape_suffix=(4,), dtype=(np.floating, np.integer))
         if self.boxes.ndim == 1:
-            self.boxes = self.boxes[np.newaxis, ...]
+            self.boxes = _promote_leading_dim(self.boxes)
 
         if isinstance(self.scores, (int, float, np.generic)):
             self.scores = np.asarray([self.scores], dtype=np.float32)
         else:
             validate_array("scores", self.scores, ndim=(0, 1), dtype=np.floating)
             if self.scores.ndim == 0:
-                self.scores = self.scores[np.newaxis, ...]
+                self.scores = _promote_leading_dim(self.scores)
 
         num_boxes = len(self.boxes)
         if len(self.masks) != num_boxes or len(self.scores) != num_boxes:
@@ -350,7 +397,7 @@ class InstanceSegmentation:
             else:
                 validate_array("ids", self.ids, ndim=(0, 1), dtype=np.integer)
                 if self.ids.ndim == 0:
-                    self.ids = self.ids[np.newaxis, ...]
+                    self.ids = _promote_leading_dim(self.ids)
             if len(self.ids) != num_boxes:
                 raise ValueError(
                     f"ids length ({len(self.ids)}) does not match boxes ({num_boxes})"
@@ -374,43 +421,22 @@ class InstanceSegmentation:
         Returns:
             A new InstanceSegmentation instance containing sliced detections.
         """
-        sliced_names = None
-        if self.names is not None:
-            if isinstance(index, int):
-                sliced_names = [self.names[index]]
-            elif isinstance(index, slice):
-                sliced_names = self.names[index]
-            elif isinstance(index, np.ndarray) and np.issubdtype(index.dtype, np.bool_):
-                sliced_names = [name for name, keep in zip(self.names, index) if keep]
-            elif isinstance(index, list) and len(index) > 0 and isinstance(index[0], (bool, np.bool_)):
-                sliced_names = [name for name, keep in zip(self.names, index) if keep]
-            elif isinstance(index, (list, np.ndarray)):
-                sliced_names = [self.names[int(i)] for i in index]
-
-        sliced_masks = self.masks[index]
-        if isinstance(index, int):
-            sliced_masks = sliced_masks[np.newaxis, ...]
-
-        sliced_boxes = self.boxes[index]
-        if isinstance(index, int):
-            sliced_boxes = sliced_boxes[np.newaxis, ...]
-
-        sliced_scores = self.scores[index]
-        if isinstance(index, int):
-            sliced_scores = sliced_scores[np.newaxis, ...]
-
-        sliced_ids = None
-        if self.ids is not None:
-            sliced_ids = self.ids[index]
-            if isinstance(index, int):
-                sliced_ids = np.asarray([sliced_ids])
-
         return InstanceSegmentation(
-            masks=sliced_masks,
-            boxes=sliced_boxes,
-            scores=sliced_scores,
-            ids=sliced_ids,
-            names=sliced_names,
+            masks=_slice_with_batch(self.masks, index),
+            boxes=_slice_with_batch(self.boxes, index),
+            scores=_slice_with_batch(self.scores, index),
+            ids=_slice_with_batch(self.ids, index) if self.ids is not None else None,
+            names=_slice_names(self.names, index),
+        )
+
+    def cpu(self) -> InstanceSegmentation:
+        """Return an InstanceSegmentation instance with all arrays materialized on CPU."""
+        return InstanceSegmentation(
+            masks=_to_cpu_array(self.masks),
+            boxes=_to_cpu_array(self.boxes),
+            scores=_to_cpu_array(self.scores),
+            ids=_to_cpu_array(self.ids),
+            names=list(self.names) if self.names is not None else None,
         )
 
 
@@ -427,16 +453,16 @@ class ObjectPose6D:
         names: Optional class or model names for each detected pose of length N.
     """
 
-    pose: np.ndarray
-    scores: np.ndarray | None = None
-    ids: np.ndarray | None = None
+    pose: np.ndarray | DeviceTensor
+    scores: np.ndarray | DeviceTensor | None = None
+    ids: np.ndarray | DeviceTensor | None = None
     names: list[str] | None = None
 
     def __post_init__(self) -> None:
         """Validate pose matrix dimensions, dtypes, and standardize the leading batch dimension."""
         validate_array("pose", self.pose, ndim=(2, 3), shape_suffix=(4, 4), dtype=np.floating)
         if self.pose.ndim == 2:
-            self.pose = self.pose[np.newaxis, ...]
+            self.pose = _promote_leading_dim(self.pose)
 
         num_poses = len(self.pose)
 
@@ -446,7 +472,7 @@ class ObjectPose6D:
             else:
                 validate_array("scores", self.scores, ndim=(0, 1), dtype=np.floating)
                 if self.scores.ndim == 0:
-                    self.scores = self.scores[np.newaxis, ...]
+                    self.scores = _promote_leading_dim(self.scores)
             if len(self.scores) != num_poses:
                 raise ValueError(
                     f"scores count ({len(self.scores)}) does not match pose count ({num_poses})"
@@ -458,7 +484,7 @@ class ObjectPose6D:
             else:
                 validate_array("ids", self.ids, ndim=(0, 1), dtype=np.integer)
                 if self.ids.ndim == 0:
-                    self.ids = self.ids[np.newaxis, ...]
+                    self.ids = _promote_leading_dim(self.ids)
             if len(self.ids) != num_poses:
                 raise ValueError(
                     f"ids count ({len(self.ids)}) does not match pose count ({num_poses})"
@@ -485,40 +511,20 @@ class ObjectPose6D:
         Returns:
             A new ObjectPose6D instance containing sliced poses and attributes.
         """
-        sliced_pose = self.pose[index]
-        if isinstance(index, int):
-            sliced_pose = sliced_pose[np.newaxis, ...]
-
-        sliced_scores = None
-        if self.scores is not None:
-            sliced_scores = self.scores[index]
-            if isinstance(index, int):
-                sliced_scores = sliced_scores[np.newaxis, ...]
-
-        sliced_ids = None
-        if self.ids is not None:
-            sliced_ids = self.ids[index]
-            if isinstance(index, int):
-                sliced_ids = np.asarray([sliced_ids])
-
-        sliced_names = None
-        if self.names is not None:
-            if isinstance(index, int):
-                sliced_names = [self.names[index]]
-            elif isinstance(index, slice):
-                sliced_names = self.names[index]
-            elif isinstance(index, np.ndarray) and np.issubdtype(index.dtype, np.bool_):
-                sliced_names = [name for name, keep in zip(self.names, index) if keep]
-            elif isinstance(index, list) and len(index) > 0 and isinstance(index[0], (bool, np.bool_)):
-                sliced_names = [name for name, keep in zip(self.names, index) if keep]
-            elif isinstance(index, (list, np.ndarray)):
-                sliced_names = [self.names[int(i)] for i in index]
-
         return ObjectPose6D(
-            pose=sliced_pose,
-            scores=sliced_scores,
-            ids=sliced_ids,
-            names=sliced_names,
+            pose=_slice_with_batch(self.pose, index),
+            scores=_slice_with_batch(self.scores, index) if self.scores is not None else None,
+            ids=_slice_with_batch(self.ids, index) if self.ids is not None else None,
+            names=_slice_names(self.names, index),
+        )
+
+    def cpu(self) -> ObjectPose6D:
+        """Return an ObjectPose6D instance with all arrays materialized on CPU."""
+        return ObjectPose6D(
+            pose=_to_cpu_array(self.pose),
+            scores=_to_cpu_array(self.scores),
+            ids=_to_cpu_array(self.ids),
+            names=list(self.names) if self.names is not None else None,
         )
 
 
@@ -533,10 +539,10 @@ class ImageBuffers:
         mask: Optional binary foreground masks of shape (N, H, W).
     """
 
-    rgba: np.ndarray | None = None
-    depth: np.ndarray | None = None
-    normal: np.ndarray | None = None
-    mask: np.ndarray | None = None
+    rgba: np.ndarray | DeviceTensor | None = None
+    depth: np.ndarray | DeviceTensor | None = None
+    normal: np.ndarray | DeviceTensor | None = None
+    mask: np.ndarray | DeviceTensor | None = None
 
     def __post_init__(self) -> None:
         """Validate buffer dimensions, dtypes, and standardize leading batch dimensions."""
@@ -550,14 +556,14 @@ class ImageBuffers:
         if self.rgba is not None:
             validate_array("rgba", self.rgba, ndim=(3, 4), shape_suffix=(4,), dtype=(np.uint8, np.integer))
             if self.rgba.ndim == 3:
-                self.rgba = self.rgba[np.newaxis, ...]
+                self.rgba = _promote_leading_dim(self.rgba)
             num_views = len(self.rgba)
             spatial_hw = self.rgba.shape[1:3]
 
         if self.depth is not None:
             validate_array("depth", self.depth, ndim=(2, 3), dtype=np.floating)
             if self.depth.ndim == 2:
-                self.depth = self.depth[np.newaxis, ...]
+                self.depth = _promote_leading_dim(self.depth)
             if num_views is None:
                 num_views = len(self.depth)
             elif len(self.depth) != num_views:
@@ -574,7 +580,7 @@ class ImageBuffers:
         if self.normal is not None:
             validate_array("normal", self.normal, ndim=(3, 4), shape_suffix=(3,), dtype=np.floating)
             if self.normal.ndim == 3:
-                self.normal = self.normal[np.newaxis, ...]
+                self.normal = _promote_leading_dim(self.normal)
             if num_views is None:
                 num_views = len(self.normal)
             elif len(self.normal) != num_views:
@@ -591,7 +597,7 @@ class ImageBuffers:
         if self.mask is not None:
             validate_array("mask", self.mask, ndim=(2, 3), dtype=(np.bool_, np.integer))
             if self.mask.ndim == 2:
-                self.mask = self.mask[np.newaxis, ...]
+                self.mask = _promote_leading_dim(self.mask)
             if num_views is None:
                 num_views = len(self.mask)
             elif len(self.mask) != num_views:
@@ -621,19 +627,20 @@ class ImageBuffers:
         Returns:
             A new ImageBuffers instance containing sliced buffers.
         """
-        def _slice_opt(arr: np.ndarray | None) -> np.ndarray | None:
-            if arr is None:
-                return None
-            sub = arr[index]
-            if isinstance(index, int):
-                sub = sub[np.newaxis, ...]
-            return sub
-
         return ImageBuffers(
-            rgba=_slice_opt(self.rgba),
-            depth=_slice_opt(self.depth),
-            normal=_slice_opt(self.normal),
-            mask=_slice_opt(self.mask),
+            rgba=_slice_with_batch(self.rgba, index) if self.rgba is not None else None,
+            depth=_slice_with_batch(self.depth, index) if self.depth is not None else None,
+            normal=_slice_with_batch(self.normal, index) if self.normal is not None else None,
+            mask=_slice_with_batch(self.mask, index) if self.mask is not None else None,
+        )
+
+    def cpu(self) -> ImageBuffers:
+        """Return an ImageBuffers instance with all present buffers materialized on CPU."""
+        return ImageBuffers(
+            rgba=_to_cpu_array(self.rgba),
+            depth=_to_cpu_array(self.depth),
+            normal=_to_cpu_array(self.normal),
+            mask=_to_cpu_array(self.mask),
         )
 
 

@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import numpy as np
+import onnxruntime as ort
 import pytest
+
+from spatialhub.core.tensor import DeviceTensor
 
 from spatialhub.structures import (
     BoundingBox3D,
@@ -611,3 +614,101 @@ class TestImageBuffers:
 
         with pytest.raises(TypeError, match=r"expected dtype"):
             ImageBuffers(normal=np.zeros((64, 64, 3), dtype=np.int32))
+
+
+class TestStructuresDeviceTensor:
+    """Tests polymorphic DeviceTensor validation, slicing, and .cpu() conversion across structures."""
+
+    def test_batched_array_device_tensor_promotion_slicing_and_cpu(self) -> None:
+        mat_dt = DeviceTensor.from_pointer(0x1000, shape=(4, 4), dtype=np.float32, device="cuda")
+        tf = RigidTransform3D(matrix=mat_dt)
+        assert isinstance(tf.matrix, DeviceTensor)
+        assert tf.matrix.shape == (1, 4, 4)
+        assert tf.matrix.is_gpu
+        assert len(tf) == 1
+
+        batch_arr = np.broadcast_to(np.eye(4, dtype=np.float32), (3, 4, 4)).copy()
+        batch_dt = DeviceTensor.from_ortvalue(ort.OrtValue.ortvalue_from_numpy(batch_arr, "cpu", 0))
+        batch_tf = RigidTransform3D(matrix=batch_dt)
+        single = batch_tf[1]
+        assert isinstance(single.matrix, DeviceTensor)
+        assert single.matrix.shape == (1, 4, 4)
+        np.testing.assert_allclose(single.cpu().matrix, batch_arr[1:2])
+
+        cpu_tf = batch_tf.cpu()
+        assert isinstance(cpu_tf.matrix, np.ndarray)
+        np.testing.assert_allclose(cpu_tf.matrix, batch_arr)
+
+    def test_depth_map_device_tensor_and_cpu(self) -> None:
+        depth_arr = np.ones((2, 8, 8), dtype=np.float32)
+        conf_arr = np.full((2, 8, 8), 0.5, dtype=np.float32)
+        k_arr = np.broadcast_to(np.eye(3, dtype=np.float32), (2, 3, 3)).copy()
+
+        depth_dt = DeviceTensor.from_pointer(0x2000, shape=(8, 8), dtype=np.float32, device="cuda")
+        dm_unbatched = DepthMap(depth=depth_dt)
+        assert isinstance(dm_unbatched.depth, DeviceTensor)
+        assert dm_unbatched.depth.shape == (1, 8, 8)
+        assert dm_unbatched.depth.is_gpu
+
+        dm = DepthMap(
+            depth=DeviceTensor.from_ortvalue(ort.OrtValue.ortvalue_from_numpy(depth_arr, "cpu", 0)),
+            confidence=DeviceTensor.from_ortvalue(ort.OrtValue.ortvalue_from_numpy(conf_arr, "cpu", 0)),
+            intrinsics=DeviceTensor.from_ortvalue(ort.OrtValue.ortvalue_from_numpy(k_arr, "cpu", 0)),
+        )
+        sliced = dm[1]
+        assert isinstance(sliced.depth, DeviceTensor)
+        assert sliced.depth.shape == (1, 8, 8)
+        assert sliced.confidence is not None and sliced.confidence.shape == (1, 8, 8)
+        assert sliced.intrinsics is not None and sliced.intrinsics.matrix.shape == (1, 3, 3)
+
+        dm_cpu = dm.cpu()
+        assert isinstance(dm_cpu.depth, np.ndarray)
+        assert isinstance(dm_cpu.confidence, np.ndarray)
+        assert dm_cpu.intrinsics is not None and isinstance(dm_cpu.intrinsics.matrix, np.ndarray)
+
+    def test_feature_embedding_and_instance_segmentation_device_tensor(self) -> None:
+        feat_dt = DeviceTensor.from_pointer(0x3000, shape=(4, 16), dtype=np.float32, device="cuda")
+        emb = FeatureEmbedding(features=feat_dt, embedding_type="global")
+        assert emb[2].features.shape == (1, 16)
+        assert emb[1:3].features.shape == (2, 16)
+
+        masks = np.zeros((3, 12, 12), dtype=bool)
+        boxes = np.zeros((3, 4), dtype=np.float32)
+        scores = np.array([0.9, 0.8, 0.7], dtype=np.float32)
+        ids = np.array([10, 20, 30], dtype=np.int64)
+
+        seg = InstanceSegmentation(
+            masks=DeviceTensor.from_ortvalue(ort.OrtValue.ortvalue_from_numpy(masks, "cpu", 0)),
+            boxes=DeviceTensor.from_ortvalue(ort.OrtValue.ortvalue_from_numpy(boxes, "cpu", 0)),
+            scores=DeviceTensor.from_ortvalue(ort.OrtValue.ortvalue_from_numpy(scores, "cpu", 0)),
+            ids=DeviceTensor.from_ortvalue(ort.OrtValue.ortvalue_from_numpy(ids, "cpu", 0)),
+            names=["a", "b", "c"],
+        )
+        seg_one = seg[1]
+        assert seg_one.masks.shape == (1, 12, 12)
+        assert seg_one.boxes.shape == (1, 4)
+        assert seg_one.scores.shape == (1,)
+        assert seg_one.ids is not None and seg_one.ids.shape == (1,)
+        assert seg_one.names == ["b"]
+
+        seg_cpu = seg_one.cpu()
+        assert isinstance(seg_cpu.masks, np.ndarray)
+        assert isinstance(seg_cpu.boxes, np.ndarray)
+        assert isinstance(seg_cpu.scores, np.ndarray)
+        assert isinstance(seg_cpu.ids, np.ndarray)
+
+    def test_cuda_ortvalue_zero_copy_roundtrip_in_structures(self) -> None:
+        if "CUDAExecutionProvider" not in ort.get_available_providers():
+            pytest.skip("CUDAExecutionProvider not available")
+
+        depth_arr = np.arange(2 * 8 * 8, dtype=np.float32).reshape(2, 8, 8)
+        depth_cuda = DeviceTensor.from_ortvalue(
+            ort.OrtValue.ortvalue_from_numpy(depth_arr, "cuda", 0), device_id=0
+        )
+        dm = DepthMap(depth=depth_cuda)
+        assert dm.depth.is_gpu
+        dm_slice = dm[1]
+        assert isinstance(dm_slice.depth, DeviceTensor)
+        assert dm_slice.depth.device == "cuda"
+        assert dm_slice.depth.shape == (1, 8, 8)
+        np.testing.assert_allclose(dm_slice.cpu().depth, depth_arr[1:2])

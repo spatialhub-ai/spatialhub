@@ -5,6 +5,7 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
+from spatialhub.core.tensor import DeviceTensor
 from spatialhub.utils.validation import validate_array
 
 
@@ -15,13 +16,23 @@ class TestValidateArray:
         arr = np.zeros((2, 3, 3), dtype=np.float32)
         validate_array("test", arr, ndim=3, shape_suffix=(3, 3), dtype=np.float32)
 
+    def test_valid_device_tensor(self) -> None:
+        dt = DeviceTensor.from_pointer(0x1000, shape=(2, 3, 3), dtype=np.float32, device="cuda")
+        validate_array("test", dt, ndim=3, shape_suffix=(3, 3), dtype=np.floating)
+
+        with pytest.raises(ValueError, match="test expected ndim=2, got ndim=3"):
+            validate_array("test", dt, ndim=2)
+
+        with pytest.raises(TypeError, match="test expected dtype in .*integer"):
+            validate_array("test", dt, dtype=np.integer)
+
     def test_none_handling(self) -> None:
         validate_array("test", None, optional=True)
         with pytest.raises(ValueError, match="test is required and cannot be None"):
             validate_array("test", None, optional=False)
 
     def test_non_numpy_type_raises(self) -> None:
-        with pytest.raises(TypeError, match="test must be a numpy.ndarray, got list"):
+        with pytest.raises(TypeError, match="test must be a numpy.ndarray or DeviceTensor, got list"):
             validate_array("test", [1, 2, 3])  # type: ignore[arg-type]
 
     def test_ndim_exact_match(self) -> None:

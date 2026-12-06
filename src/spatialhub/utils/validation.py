@@ -4,28 +4,30 @@ from __future__ import annotations
 
 import numpy as np
 
+from spatialhub.core.tensor import DeviceTensor
+
 
 def validate_array(
     name: str,
-    arr: np.ndarray | None,
+    arr: np.ndarray | DeviceTensor | None,
     *,
     ndim: int | tuple[int, ...] | None = None,
     shape_suffix: tuple[int, ...] | None = None,
     dtype: type | np.dtype | tuple[type | np.dtype, ...] | None = None,
     optional: bool = False,
 ) -> None:
-    """Validate array type, ndim, trailing dimensions, and data type.
+    """Validate array or DeviceTensor type, ndim, trailing dimensions, and data type.
 
     Args:
         name: Name of the attribute being validated.
-        arr: Array instance or None.
+        arr: NumPy array, DeviceTensor, or None.
         ndim: Expected number of dimensions or tuple of acceptable dimensions.
         shape_suffix: Expected trailing dimension tuple.
         dtype: Expected data type, generic type category, or tuple of acceptable types.
         optional: If True, allows None values without raising an error.
 
     Raises:
-        TypeError: If arr is not an instance of np.ndarray, or if its dtype does not match.
+        TypeError: If arr is not a np.ndarray or DeviceTensor, or if its dtype does not match.
         ValueError: If ndim or shape_suffix does not match the array shape.
     """
     if arr is None:
@@ -33,8 +35,8 @@ def validate_array(
             raise ValueError(f"{name} is required and cannot be None")
         return
 
-    if not isinstance(arr, np.ndarray):
-        raise TypeError(f"{name} must be a numpy.ndarray, got {type(arr).__name__}")
+    if not isinstance(arr, (np.ndarray, DeviceTensor)):
+        raise TypeError(f"{name} must be a numpy.ndarray or DeviceTensor, got {type(arr).__name__}")
 
     if dtype is not None:
         expected_types = dtype if isinstance(dtype, tuple) else (dtype,)

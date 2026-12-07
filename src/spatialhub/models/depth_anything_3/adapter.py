@@ -7,7 +7,8 @@ from typing import Any, Sequence
 import cv2
 import numpy as np
 
-from spatialhub.core.runtime import create_ort_session, resolve_execution_providers, resolve_model_path, ort
+from spatialhub.core.runtime import IOBindingRunner
+from spatialhub.core.tensor import DeviceTensor, as_numpy
 from spatialhub.structures import DepthMap
 from spatialhub.utils import scale_intrinsics, validate_array
 
@@ -21,6 +22,13 @@ from .utils import (
 )
 
 logger = logging.getLogger(__name__)
+
+
+def _squeeze_leading(val: DeviceTensor | np.ndarray) -> DeviceTensor | np.ndarray:
+    """Drop a leading singleton batch dimension without copying DeviceTensor storage."""
+    if isinstance(val, DeviceTensor):
+        return val.squeeze_batch()
+    return np.squeeze(val, axis=0)
 
 MODEL_REGISTRY: dict[str, dict[str, Any]] = {
     # Any-view models
@@ -185,24 +193,18 @@ class DepthAnything3Adapter:
 
         logger.info("Detected DA3 variant: %s", self.model_variant)
 
-        self.ort_sessions: list[ort.InferenceSession] = []
+        self.runners: list[IOBindingRunner] = []
 
-        resolved_providers = resolve_execution_providers(providers=providers)
-
-        # Resolve and load ONNX session(s) using core runtime helpers
+        # Resolve and load ONNX runner(s) using core runtime helper
         for filename in models_to_load:
             file_path = Path(filename)
-            resolved_path = resolve_model_path(
+            runner = IOBindingRunner.from_model(
                 model_path=filename if file_path.exists() else None,
                 repo_id="SpatialHub/depth-anything-3-onnx",
                 filename=file_path.name,
+                providers=providers,
             )
-
-            session = create_ort_session(
-                model_path=resolved_path,
-                providers=resolved_providers,
-            )
-            self.ort_sessions.append(session)
+            self.runners.append(runner)
 
         # Preprocessing and Alignment Configs
         self.input_processor = InputProcessor()
@@ -213,7 +215,7 @@ class DepthAnything3Adapter:
 
     def estimate_depth(
         self,
-        images: np.ndarray | str | Path | Sequence[np.ndarray | str | Path],
+        images: np.ndarray | DeviceTensor | str | Path | Sequence[np.ndarray | DeviceTensor | str | Path],
         extrinsics: list[np.ndarray] | None = None,
         intrinsics: list[np.ndarray] | None = None,
     ) -> DepthMap:
@@ -221,7 +223,7 @@ class DepthAnything3Adapter:
 
         Args:
             images:
-                List of input images, single image (file paths or RGB NumPy arrays).
+                List of input images, single image (file paths, RGB NumPy arrays, or DeviceTensors).
             extrinsics:
                 Optional ground truth camera extrinsics matrices of shape (N, 4, 4).
             intrinsics:
@@ -232,30 +234,34 @@ class DepthAnything3Adapter:
                 Structured depth dataclass containing depth maps, confidence maps,
                 and aligned camera intrinsic/extrinsic parameters.
         """
-        if not getattr(self, "ort_sessions", None):
+        if not getattr(self, "runners", None):
             raise RuntimeError("Inference session has been closed or was not initialized.")
 
-        if isinstance(images, np.ndarray):
-            validate_array("images", images, ndim=(2, 3, 4))
-            resolved_images = images
+        if isinstance(images, (DeviceTensor, np.ndarray)):
+            img_arr = as_numpy(images)
+            validate_array("images", img_arr, ndim=(2, 3, 4))
+            resolved_images: Any = img_arr
         elif isinstance(images, (str, Path)):
             resolved_images = images
         elif isinstance(images, (list, tuple)):
-            resolved_images = list(images)
+            resolved_images = [as_numpy(img) if isinstance(img, DeviceTensor) else img for img in images]
         else:
-            raise TypeError(f"images must be a numpy.ndarray, str, Path, or sequence of images, got {type(images).__name__}")
+            raise TypeError(
+                f"images must be a numpy.ndarray, DeviceTensor, str, Path, or sequence of images, "
+                f"got {type(images).__name__}"
+            )
 
         # Preprocess input images and camera parameters
         np_inputs = self._preprocess(images=resolved_images, extrinsics=extrinsics, intrinsics=intrinsics)
 
-        # Run inference (single session or dual-model nested session)
-        if len(self.ort_sessions) == 1:
-            raw_output = self._run_inference(self.ort_sessions[0], np_inputs)
+        # Run inference (single runner or dual-model nested runners)
+        if len(self.runners) == 1:
+            raw_output = self._run_inference(self.runners[0], np_inputs)
             depth, conf, sky, pred_ext, pred_int = self._extract_outputs(raw_output)
 
         else:
-            raw_main = self._run_inference(self.ort_sessions[0], np_inputs)
-            raw_metric = self._run_inference(self.ort_sessions[1], np_inputs)
+            raw_main = self._run_inference(self.runners[0], np_inputs)
+            raw_metric = self._run_inference(self.runners[1], np_inputs)
 
             main_depth, main_conf, _, pred_ext, pred_int = self._extract_outputs(raw_main)
             metric_depth, _, metric_sky, _, _ = self._extract_outputs(raw_metric)
@@ -264,9 +270,9 @@ class DepthAnything3Adapter:
             
             # Dual-model nested alignment
             depth, scale = align_nested_depth_np(
-                main_depth=main_depth,
-                main_conf=main_conf,
-                metric_depth=metric_depth,
+                main_depth=as_numpy(main_depth),
+                main_conf=as_numpy(main_conf),
+                metric_depth=as_numpy(metric_depth),
                 metric_sky=metric_sky,
                 intrinsics=nested_intrinsics,
             )
@@ -297,34 +303,26 @@ class DepthAnything3Adapter:
 
     def _postprocess(
         self,
-        depth: np.ndarray,
-        conf: np.ndarray | None,
+        depth: DeviceTensor | np.ndarray,
+        conf: DeviceTensor | np.ndarray | None,
         sky: np.ndarray | None,
         pred_ext: np.ndarray | None,
         pred_int: np.ndarray | None,
         np_inputs: dict[str, Any],
-    ) -> tuple[np.ndarray, np.ndarray | None, np.ndarray | None, np.ndarray | None]:
+    ) -> tuple[DeviceTensor | np.ndarray, DeviceTensor | np.ndarray | None, np.ndarray | None, np.ndarray | None]:
         """Apply sky suppression, trajectory alignment, and resolution restoration.
 
-        Args:
-            depth: Raw predicted depth map array of shape (N, H, W).
-            conf: Raw confidence map array of shape (N, H, W) or None.
-            sky: Predicted sky mask array of shape (N, H, W) or None.
-            pred_ext: Predicted camera extrinsics of shape (N, 4, 4) or None.
-            pred_int: Predicted camera intrinsics of shape (N, 3, 3) or None.
-            np_inputs: Dictionary of preprocessed input tensors and metadata.
-
-        Returns:
-            Tuple containing aligned (depth, confidence, extrinsics, intrinsics).
+        Keeps depth and confidence on GPU as DeviceTensors when no pixel-level CPU
+        postprocessing step is triggered.
         """
-        # Apply metric focal scaling first for standalone metric models
         original_intrinsics = np_inputs.get("original_intrinsics")
-        if len(self.ort_sessions) == 1 and self.model_variant == "metric":
+        if len(self.runners) == 1 and self.model_variant == "metric":
             metric_ixt = original_intrinsics if original_intrinsics is not None else pred_int
-            depth = self._apply_metric_scaling(depth, metric_ixt)
+            depth = self._apply_metric_scaling(as_numpy(depth), metric_ixt)
 
-        # Postprocess Sky Suppression
-        depth, conf = process_mono_sky_estimation_np(depth, conf, sky)
+        # Only materialize depth/conf to CPU for sky estimation when sky pixels exist
+        if sky is not None and np.sum(sky < 0.3) > 10 and np.sum(sky >= 0.3) > 10:
+            depth, conf = process_mono_sky_estimation_np(as_numpy(depth), as_numpy(conf), sky)
 
         # Umeyama Camera Trajectory Alignment
         orig_extrinsics = np_inputs.get("original_extrinsics")
@@ -343,12 +341,12 @@ class DepthAnything3Adapter:
                 curr_h, curr_w = depth.shape[1], depth.shape[2]
                 if (curr_h, curr_w) != (target_h, target_w):
                     depth = np.stack(
-                        [cv2.resize(d, (target_w, target_h), interpolation=cv2.INTER_LINEAR) for d in depth],
+                        [cv2.resize(d, (target_w, target_h), interpolation=cv2.INTER_LINEAR) for d in as_numpy(depth)],
                         axis=0,
                     )
                     if conf is not None:
                         conf = np.stack(
-                            [cv2.resize(c, (target_w, target_h), interpolation=cv2.INTER_LINEAR) for c in conf],
+                            [cv2.resize(c, (target_w, target_h), interpolation=cv2.INTER_LINEAR) for c in as_numpy(conf)],
                             axis=0,
                         )
                     if pred_int is not None and original_intrinsics is None:
@@ -418,33 +416,41 @@ class DepthAnything3Adapter:
             "orig_sizes": orig_sizes,
         }
 
-    def _run_inference(self, session: ort.InferenceSession, np_inputs: dict[str, np.ndarray]) -> dict[str, np.ndarray]:
-        """Run inference pass on preprocessed arrays."""
-        onnx_feed = {
-            "image": np_inputs["imgs"].astype(np.float32),
-            "extrinsics_in": np_inputs["ex_t_norm"].astype(np.float32),
-            "intrinsics_in": np_inputs["in_t"].astype(np.float32),
-        }
-
-        onnx_outputs = session.run(None, onnx_feed)
-        output_names = [o.name for o in session.get_outputs()]
-        return dict(zip(output_names, onnx_outputs))
+    def _run_inference(
+        self,
+        runner: IOBindingRunner,
+        np_inputs: dict[str, np.ndarray],
+    ) -> dict[str, DeviceTensor]:
+        """Run inference pass on preprocessed arrays via IOBindingRunner."""
+        return runner.run(
+            {
+                "image": DeviceTensor.from_numpy(np_inputs["imgs"], memory_format="nchw"),
+                "extrinsics_in": DeviceTensor.from_numpy(np_inputs["ex_t_norm"]),
+                "intrinsics_in": DeviceTensor.from_numpy(np_inputs["in_t"]),
+            }
+        )
 
     def _extract_outputs(
         self,
-        raw_output: dict[str, np.ndarray],
-    ) -> tuple[np.ndarray, np.ndarray | None, np.ndarray | None, np.ndarray | None, np.ndarray | None]:
-        """Extract and reshape raw model output arrays."""
-        depth = np.squeeze(raw_output["depth"], axis=0)
-        conf = raw_output.get("depth_conf", None)
-        if conf is not None and conf.size > 0:
-            conf = np.squeeze(conf, axis=0)
+        raw_output: dict[str, DeviceTensor | np.ndarray],
+    ) -> tuple[
+        DeviceTensor | np.ndarray,
+        DeviceTensor | np.ndarray | None,
+        np.ndarray | None,
+        np.ndarray | None,
+        np.ndarray | None,
+    ]:
+        """Extract and reshape raw model outputs without forcing CPU copies on depth/confidence."""
+        depth = _squeeze_leading(raw_output["depth"])
+        conf_raw = raw_output.get("depth_conf")
+        if conf_raw is not None and conf_raw.size > 0:
+            conf = _squeeze_leading(conf_raw)
             if conf.ndim > depth.ndim:
-                conf = np.squeeze(conf, axis=1)
+                conf = conf.view((conf.shape[0], *conf.shape[2:])) if isinstance(conf, DeviceTensor) else np.squeeze(conf, axis=1)
         else:
             conf = None
 
-        sky = raw_output.get("sky", None)
+        sky = as_numpy(raw_output.get("sky"))
         if sky is not None and sky.size > 0:
             sky = np.squeeze(sky, axis=0)
             if sky.ndim > depth.ndim:
@@ -452,7 +458,7 @@ class DepthAnything3Adapter:
         else:
             sky = None
 
-        extrinsics = raw_output.get("extrinsics_out", None)
+        extrinsics = as_numpy(raw_output.get("extrinsics_out"))
         if extrinsics is not None and extrinsics.size > 0 and extrinsics.flat[0] != -1.0:
             extrinsics = np.squeeze(extrinsics, axis=0)
             if extrinsics.shape[-2:] == (3, 4):
@@ -463,7 +469,7 @@ class DepthAnything3Adapter:
         else:
             extrinsics = None
 
-        intrinsics = raw_output.get("intrinsics_out", None)
+        intrinsics = as_numpy(raw_output.get("intrinsics_out"))
         if intrinsics is not None and intrinsics.size > 0 and intrinsics.flat[0] != -1.0:
             intrinsics = np.squeeze(intrinsics, axis=0)
         else:
@@ -473,10 +479,10 @@ class DepthAnything3Adapter:
 
     def _align_prediction_extrinsics(
         self,
-        depth: np.ndarray,
-        pred_extrinsics: np.ndarray,
-        original_extrinsics: np.ndarray,
-    ) -> tuple[np.ndarray, np.ndarray | None]:
+        depth: DeviceTensor | np.ndarray,
+        pred_extrinsics: np.ndarray | None,
+        original_extrinsics: np.ndarray | None,
+    ) -> tuple[DeviceTensor | np.ndarray, np.ndarray | None]:
         """Align predicted camera trajectory to original extrinsics via Umeyama algorithm."""
         if original_extrinsics is None or pred_extrinsics is None:
             return depth, pred_extrinsics
@@ -501,7 +507,7 @@ class DepthAnything3Adapter:
                 if t_gt_dist > 1e-4 and t_pred_dist > 1e-4:
                     scale = t_pred_dist / t_gt_dist
                     if abs(scale) > 1e-6:
-                        depth = depth / np.float32(scale)
+                        depth = as_numpy(depth) / np.float32(scale)
             return depth, pred_extrinsics
 
         # Full Umeyama Sim(3) / RANSAC trajectory fitting (n_views>=3)
@@ -520,7 +526,7 @@ class DepthAnything3Adapter:
         if self.align_to_input_ext_scale:
             pred_extrinsics = original_extrinsics
             if scale is not None and abs(scale) > 1e-6:
-                depth = depth / np.float32(scale)
+                depth = as_numpy(depth) / np.float32(scale)
         else:
             pred_extrinsics = aligned_extrinsics
 
@@ -548,7 +554,9 @@ class DepthAnything3Adapter:
         self.close()
 
     def close(self) -> None:
-        """Release underlying runtime inference session(s) and memory resources."""
-        if getattr(self, "ort_sessions", None) is not None:
-            self.ort_sessions.clear()
+        """Release underlying runtime inference runner(s) and memory resources."""
+        if getattr(self, "runners", None) is not None:
+            for runner in self.runners:
+                runner.clear_binding()
+            self.runners.clear()
 

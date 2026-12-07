@@ -310,8 +310,8 @@ class TestResolveExecutionProviders:
         with patch("onnxruntime.get_available_providers", return_value=mock_avail):
             providers = resolve_execution_providers(providers="auto")
             assert providers == [
-                "TensorrtExecutionProvider",
                 "CUDAExecutionProvider",
+                "TensorrtExecutionProvider",
                 "DmlExecutionProvider",
                 "CPUExecutionProvider",
             ]
@@ -707,6 +707,32 @@ class TestIOBindingMockSession:
         out = wrapped.run({"in_a": np.array([1.0], dtype=np.float32)}, output_device="cpu")
         assert out["out_a"].device == "cpu"
         assert out["out_a"].device_id == 0
+
+    def test_from_model_resolves_and_constructs_runner(self):
+        fake_path = Path("/fake/model.onnx")
+        mock_sess = _create_mock_session(["in_a"], ["out_a"], lambda outs, feed: [])
+        with patch("spatialhub.core.runtime.resolve_model_path", return_value=fake_path) as mock_resolve, \
+             patch("spatialhub.core.runtime.resolve_execution_providers", return_value=["CPUExecutionProvider"]) as mock_provs, \
+             patch("spatialhub.core.runtime.create_ort_session", return_value=mock_sess) as mock_create:
+            runner = IOBindingRunner.from_model(
+                model_path=None,
+                repo_id="SpatialHub/test",
+                filename="model.onnx",
+                providers="cpu",
+                log_severity_level=3,
+            )
+
+        mock_resolve.assert_called_once_with(model_path=None, repo_id="SpatialHub/test", filename="model.onnx")
+        mock_provs.assert_called_once_with(providers="cpu")
+        mock_create.assert_called_once_with(
+            model_path=fake_path,
+            providers=["CPUExecutionProvider"],
+            session_options=None,
+            log_severity_level=3,
+        )
+        assert runner.session is mock_sess
+        assert runner.input_names == ["in_a"]
+        assert runner.output_names == ["out_a"]
 
 
 class TestIOBindingRealSession:

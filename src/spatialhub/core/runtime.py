@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 import logging
 import mmap
 from pathlib import Path
@@ -32,8 +34,8 @@ _PROVIDER_TO_DEVICE: dict[str, str] = {
 }
 SUPPORTED_PROVIDER_SHORTHANDS = {"auto", "cpu", "cuda", "gpu"}
 ACCELERATED_PROVIDERS_PRIORITY = (
-    "TensorrtExecutionProvider",
     "CUDAExecutionProvider",
+    "TensorrtExecutionProvider",
     "ROCMExecutionProvider",
     "DmlExecutionProvider",
 )
@@ -331,6 +333,47 @@ class IOBindingRunner:
         self._pinned_inputs: dict[str, Any] = {}
         self._pinned_outputs: dict[str, Any] = {}
         self._last_input_sigs: dict[str, tuple[Any, ...]] | None = None
+
+    @classmethod
+    def from_model(
+        cls,
+        model_path: str | Path | None = None,
+        repo_id: str | None = None,
+        filename: str | None = None,
+        providers: list[str | tuple[str, dict[str, Any]]] | tuple[str, dict[str, Any]] | str | None = None,
+        session_options: ort.SessionOptions | None = None,
+        log_severity_level: int | None = None,
+        device: str | None = None,
+        device_id: int | None = None,
+    ) -> IOBindingRunner:
+        """Resolve a model path, configure execution providers, and create an IOBindingRunner.
+
+        Args:
+            model_path: Local path to model binary.
+            repo_id: Remote repository identifier when downloading missing weights.
+            filename: Model filename in repository.
+            providers: Execution provider shorthand, provider name, or explicit provider list.
+            session_options: Custom ONNX Runtime SessionOptions instance.
+            log_severity_level: Session logging severity level.
+            device: Target execution device ('cuda' or 'cpu'). If None, resolved from active provider.
+            device_id: Target GPU device ordinal. If None, resolved from active provider options.
+
+        Returns:
+            Initialized IOBindingRunner wrapping the created InferenceSession.
+        """
+        resolved_path = resolve_model_path(
+            model_path=model_path,
+            repo_id=repo_id,
+            filename=filename,
+        )
+        resolved_providers = resolve_execution_providers(providers=providers)
+        session = create_ort_session(
+            model_path=resolved_path,
+            providers=resolved_providers,
+            session_options=session_options,
+            log_severity_level=log_severity_level,
+        )
+        return cls(session=session, device=device, device_id=device_id)
 
     def _resolve_device(self, device: str | None) -> str:
         """Resolve and validate memory target device against supported devices."""

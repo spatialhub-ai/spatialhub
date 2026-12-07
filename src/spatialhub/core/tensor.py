@@ -338,6 +338,13 @@ class DeviceTensor:
         next_fmt = _UNSQUEEZE_FORMAT_MAP.get(self._memory_format, "generic")
         return self.view((1, *self._shape), memory_format=next_fmt)
 
+    def squeeze_batch(self) -> DeviceTensor:
+        """Drop a leading singleton batch dimension without copying and update memory_format."""
+        if self.ndim <= 1 or self._shape[0] != 1:
+            return self
+        next_fmt = _SQUEEZE_FORMAT_MAP.get(self._memory_format, "generic")
+        return self.view(self._shape[1:], memory_format=next_fmt)
+
     def __getitem__(self, index: int | slice | np.ndarray) -> DeviceTensor:
         """Slice along leading dimension; keeps integer and unit-step slices zero-copy on linear GPU buffers."""
         is_leading_int = isinstance(index, (int, np.integer)) and not isinstance(index, (bool, np.bool_))
@@ -489,3 +496,12 @@ def as_device_tensor(
     if isinstance(data, ort.OrtValue):
         return DeviceTensor.from_ortvalue(data, memory_format=memory_format)
     raise TypeError(f"Expected DeviceTensor, np.ndarray, or ort.OrtValue, got {type(data).__name__}")
+
+
+def as_numpy(data: DeviceTensor | np.ndarray | ort.OrtValue | None) -> np.ndarray | None:
+    """Materialize a DeviceTensor or OrtValue to a NumPy array, leaving arrays and None unchanged."""
+    if data is None or isinstance(data, np.ndarray):
+        return data
+    if isinstance(data, (DeviceTensor, ort.OrtValue)):
+        return data.numpy()
+    raise TypeError(f"Expected DeviceTensor, np.ndarray, ort.OrtValue, or None, got {type(data).__name__}")

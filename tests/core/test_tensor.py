@@ -8,7 +8,7 @@ import numpy as np
 import onnxruntime as ort
 import pytest
 
-from spatialhub.core import DeviceTensor, as_device_tensor
+from spatialhub.core import DeviceTensor, as_device_tensor, as_numpy
 
 try:
     import moderngl
@@ -51,6 +51,11 @@ class TestDeviceTensorHostAndValidation:
         assert batched.shape == (1, 2, 3)
         assert batched.data_ptr() == t.data_ptr()
 
+        squeezed = batched.squeeze_batch()
+        assert squeezed.shape == (2, 3)
+        assert squeezed.data_ptr() == t.data_ptr()
+        assert t.squeeze_batch() is t
+
         with pytest.raises(ValueError, match="Cannot reshape"):
             t.view((5, 5))
 
@@ -77,6 +82,20 @@ class TestDeviceTensorHostAndValidation:
 
         with pytest.raises(TypeError, match="Expected DeviceTensor"):
             as_device_tensor([1, 2, 3])
+
+    def test_as_numpy(self):
+        arr = np.ones((2, 2), dtype=np.float32)
+        assert as_numpy(None) is None
+        assert as_numpy(arr) is arr
+
+        dt = DeviceTensor.from_numpy(arr)
+        np.testing.assert_array_equal(as_numpy(dt), arr)
+
+        ov = ort.OrtValue.ortvalue_from_numpy(arr, "cpu", 0)
+        np.testing.assert_array_equal(as_numpy(ov), arr)
+
+        with pytest.raises(TypeError, match="Expected DeviceTensor"):
+            as_numpy([1, 2, 3])
 
     @pytest.mark.parametrize(
         "dtype",

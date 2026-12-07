@@ -7,7 +7,7 @@ from typing import ClassVar, Literal
 
 import numpy as np
 
-from .core.tensor import DeviceTensor
+from .core.tensor import DeviceTensor, as_numpy
 from .utils.validation import validate_array
 
 
@@ -27,13 +27,6 @@ def _slice_with_batch(
     if isinstance(index, (int, np.integer)) and not isinstance(index, (bool, np.bool_)):
         return _promote_leading_dim(sliced)
     return sliced
-
-
-def _to_cpu_array(arr: np.ndarray | DeviceTensor | None) -> np.ndarray | None:
-    """Materialize a DeviceTensor as a host NumPy array, leaving NumPy arrays and None unchanged."""
-    if isinstance(arr, DeviceTensor):
-        return arr.numpy()
-    return arr
 
 
 def _slice_names(names: list[str] | None, index: int | slice | np.ndarray) -> list[str] | None:
@@ -89,7 +82,7 @@ class _BatchedArray:
     def cpu(self):
         """Return an instance with its underlying array materialized on CPU."""
         arr = getattr(self, self._array_field)
-        return self.__class__(**{self._array_field: _to_cpu_array(arr)})
+        return self.__class__(**{self._array_field: as_numpy(arr)})
 
 
 @dataclass
@@ -193,9 +186,9 @@ class KeypointMatches:
     def cpu(self) -> KeypointMatches:
         """Return a KeypointMatches instance with all arrays materialized on CPU."""
         return KeypointMatches(
-            keypoints_a=_to_cpu_array(self.keypoints_a),
-            keypoints_b=_to_cpu_array(self.keypoints_b),
-            confidence=_to_cpu_array(self.confidence),
+            keypoints_a=as_numpy(self.keypoints_a),
+            keypoints_b=as_numpy(self.keypoints_b),
+            confidence=as_numpy(self.confidence),
         )
 
 
@@ -285,8 +278,8 @@ class DepthMap:
     def cpu(self) -> DepthMap:
         """Return a DepthMap instance with all fields materialized on CPU."""
         return DepthMap(
-            depth=_to_cpu_array(self.depth),
-            confidence=_to_cpu_array(self.confidence),
+            depth=as_numpy(self.depth),
+            confidence=as_numpy(self.confidence),
             depth_type=self.depth_type,
             intrinsics=self.intrinsics.cpu() if self.intrinsics is not None else None,
             extrinsics=self.extrinsics.cpu() if self.extrinsics is not None else None,
@@ -343,7 +336,7 @@ class FeatureEmbedding:
     def cpu(self) -> FeatureEmbedding:
         """Return a FeatureEmbedding instance with features materialized on CPU."""
         return FeatureEmbedding(
-            features=_to_cpu_array(self.features),
+            features=as_numpy(self.features),
             embedding_type=self.embedding_type,
             l2_normalized=self.l2_normalized,
         )
@@ -432,10 +425,10 @@ class InstanceSegmentation:
     def cpu(self) -> InstanceSegmentation:
         """Return an InstanceSegmentation instance with all arrays materialized on CPU."""
         return InstanceSegmentation(
-            masks=_to_cpu_array(self.masks),
-            boxes=_to_cpu_array(self.boxes),
-            scores=_to_cpu_array(self.scores),
-            ids=_to_cpu_array(self.ids),
+            masks=as_numpy(self.masks),
+            boxes=as_numpy(self.boxes),
+            scores=as_numpy(self.scores),
+            ids=as_numpy(self.ids),
             names=list(self.names) if self.names is not None else None,
         )
 
@@ -521,9 +514,9 @@ class ObjectPose6D:
     def cpu(self) -> ObjectPose6D:
         """Return an ObjectPose6D instance with all arrays materialized on CPU."""
         return ObjectPose6D(
-            pose=_to_cpu_array(self.pose),
-            scores=_to_cpu_array(self.scores),
-            ids=_to_cpu_array(self.ids),
+            pose=as_numpy(self.pose),
+            scores=as_numpy(self.scores),
+            ids=as_numpy(self.ids),
             names=list(self.names) if self.names is not None else None,
         )
 
@@ -637,10 +630,10 @@ class ImageBuffers:
     def cpu(self) -> ImageBuffers:
         """Return an ImageBuffers instance with all present buffers materialized on CPU."""
         return ImageBuffers(
-            rgba=_to_cpu_array(self.rgba),
-            depth=_to_cpu_array(self.depth),
-            normal=_to_cpu_array(self.normal),
-            mask=_to_cpu_array(self.mask),
+            rgba=as_numpy(self.rgba),
+            depth=as_numpy(self.depth),
+            normal=as_numpy(self.normal),
+            mask=as_numpy(self.mask),
         )
 
 

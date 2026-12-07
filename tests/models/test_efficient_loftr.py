@@ -9,6 +9,7 @@ import numpy as np
 import pytest
 
 from spatialhub import EfficientLoFTR
+from spatialhub.core.tensor import DeviceTensor
 from spatialhub.models.efficient_loftr.adapter import EfficientLoFTRAdapter
 from spatialhub.structures import KeypointMatches
 
@@ -32,17 +33,19 @@ class TestEfficientLoFTRInit:
     ])
     def test_init_resolves_correct_variant_filename(self, variant: str, expected_file: str):
         """Test that model variant resolves the expected ONNX filename and passes providers."""
-        with patch("spatialhub.models.efficient_loftr.adapter.resolve_model_path") as mock_resolve, \
-             patch("spatialhub.models.efficient_loftr.adapter.create_ort_session") as mock_session:
+        with patch("spatialhub.core.runtime.resolve_model_path") as mock_resolve, \
+             patch("spatialhub.core.runtime.create_ort_session") as mock_session:
 
             fake_path = Path(f"/fake/models/{expected_file}")
             mock_resolve.return_value = fake_path
             mock_session_instance = MagicMock()
+            mock_session_instance.get_providers.return_value = ["CPUExecutionProvider"]
             mock_input_a = MagicMock()
             mock_input_a.name = "image0"
             mock_input_b = MagicMock()
             mock_input_b.name = "image1"
             mock_session_instance.get_inputs.return_value = [mock_input_a, mock_input_b]
+            mock_session_instance.get_outputs.return_value = [MagicMock(name=n) for n in ("mkpts0_f", "mkpts1_f", "mconf")]
             mock_session.return_value = mock_session_instance
 
             matcher = EfficientLoFTR(model_type=variant, providers=["CPUExecutionProvider"])
@@ -55,18 +58,23 @@ class TestEfficientLoFTRInit:
             mock_session.assert_called_once_with(
                 model_path=fake_path,
                 providers=["CPUExecutionProvider"],
+                session_options=None,
+                log_severity_level=None,
             )
-            assert matcher.input_names == ["image0", "image1"]
+            assert matcher.runner is not None
+            assert matcher.runner.input_names == ["image0", "image1"]
 
     def test_context_manager_and_close(self):
-        """Test context manager exit and close method release session resource."""
+        """Test context manager exit and close method release runner resources."""
         adapter = EfficientLoFTRAdapter.__new__(EfficientLoFTRAdapter)
-        adapter.session = MagicMock()
+        mock_runner = MagicMock()
+        adapter.runner = mock_runner
 
         with adapter as ctx:
-            assert ctx.session is not None
+            assert ctx.runner is not None
 
-        assert adapter.session is None
+        mock_runner.clear_binding.assert_called_once()
+        assert adapter.runner is None
 
 
 class TestEfficientLoFTRPreprocess:
@@ -155,6 +163,15 @@ class TestEfficientLoFTRPreprocess:
         assert tensor.shape[2:] == (640, 960)
         assert np.allclose(scale, [1.0, 1.0])
 
+    def test_preprocess_device_tensor_input(self, adapter_instance: EfficientLoFTRAdapter, sample_rgb_image: np.ndarray):
+        """Test preprocessing a DeviceTensor RGB image input."""
+        dt = DeviceTensor.from_numpy(sample_rgb_image, memory_format="hwc")
+        tensor_dt, scale_dt = adapter_instance._preprocess(dt, max_dim=1024)
+        tensor_np, scale_np = adapter_instance._preprocess(sample_rgb_image, max_dim=1024)
+
+        assert np.array_equal(tensor_dt, tensor_np)
+        assert np.array_equal(scale_dt, scale_np)
+
 
 class TestEfficientLoFTRMatching:
     """Test suite for feature matching inference logic, coordinate unscaling, and padding."""
@@ -162,12 +179,12 @@ class TestEfficientLoFTRMatching:
     @pytest.fixture
     def mocked_adapter(self) -> EfficientLoFTRAdapter:
         adapter = EfficientLoFTRAdapter.__new__(EfficientLoFTRAdapter)
-        adapter.session = MagicMock()
-        adapter.input_names = ["image0", "image1"]
+        adapter.runner = MagicMock()
+        adapter.runner.input_names = ["image0", "image1"]
         return adapter
 
     def test_match_mocked_session_success(self, mocked_adapter: EfficientLoFTRAdapter):
-        """Test successful feature matching with coordinate unscaling."""
+        """Test successful feature matching with coordinate unscaling via IOBindingRunner."""
         img_a = np.zeros((480, 640, 3), dtype=np.uint8)
         img_b = np.zeros((480, 640, 3), dtype=np.uint8)
 
@@ -175,7 +192,11 @@ class TestEfficientLoFTRMatching:
         mkpts1_raw = np.array([[105.0, 155.0], [205.0, 255.0]], dtype=np.float32)
         mconf = np.array([0.95, 0.88], dtype=np.float32)
 
-        mocked_adapter.session.run.return_value = [mkpts0_raw, mkpts1_raw, mconf]
+        mocked_adapter.runner.run.return_value = {
+            "mkpts0_f": DeviceTensor.from_numpy(mkpts0_raw),
+            "mkpts1_f": DeviceTensor.from_numpy(mkpts1_raw),
+            "mconf": DeviceTensor.from_numpy(mconf),
+        }
 
         result = mocked_adapter.match(img_a, img_b, max_dim=1024)
 
@@ -184,16 +205,22 @@ class TestEfficientLoFTRMatching:
         assert np.array_equal(result.keypoints_b, mkpts1_raw)
         assert np.array_equal(result.confidence, mconf)
 
+        feed_passed = mocked_adapter.runner.run.call_args.args[0]
+        assert isinstance(feed_passed["image0"], DeviceTensor)
+        assert isinstance(feed_passed["image1"], DeviceTensor)
+        assert feed_passed["image0"].memory_format == "nchw"
+        assert mocked_adapter.runner.run.call_args.kwargs["output_device"] == "cpu"
+
     def test_match_mocked_zero_matches(self, mocked_adapter: EfficientLoFTRAdapter):
         """Test that zero-detection case safely returns KeypointMatches with empty float32 arrays."""
         img_a = np.zeros((480, 640, 3), dtype=np.uint8)
         img_b = np.zeros((480, 640, 3), dtype=np.uint8)
 
-        mocked_adapter.session.run.return_value = [
-            np.empty((0, 2), dtype=np.float32),
-            np.empty((0, 2), dtype=np.float32),
-            np.empty((0,), dtype=np.float32),
-        ]
+        mocked_adapter.runner.run.return_value = {
+            "mkpts0_f": DeviceTensor.from_numpy(np.empty((0, 2), dtype=np.float32)),
+            "mkpts1_f": DeviceTensor.from_numpy(np.empty((0, 2), dtype=np.float32)),
+            "mconf": DeviceTensor.from_numpy(np.empty((0,), dtype=np.float32)),
+        }
 
         result = mocked_adapter.match(img_a, img_b, max_dim=1024)
 
@@ -214,7 +241,11 @@ class TestEfficientLoFTRMatching:
         mkpts1_raw = np.array([[150.0, 100.0], [350.0, 100.0]], dtype=np.float32)
         mconf = np.array([0.9, 0.85], dtype=np.float32)
 
-        mocked_adapter.session.run.return_value = [mkpts0_raw, mkpts1_raw, mconf]
+        mocked_adapter.runner.run.return_value = {
+            "mkpts0_f": DeviceTensor.from_numpy(mkpts0_raw),
+            "mkpts1_f": DeviceTensor.from_numpy(mkpts1_raw),
+            "mconf": DeviceTensor.from_numpy(mconf),
+        }
 
         result = mocked_adapter.match(img_a, img_b, max_dim=1024)
 
@@ -222,6 +253,13 @@ class TestEfficientLoFTRMatching:
         assert np.array_equal(result.keypoints_a[0], [100.0, 100.0])
         assert np.array_equal(result.keypoints_b[0], [150.0, 100.0])
         assert result.confidence[0] == 0.9
+
+    def test_match_after_close_raises(self, mocked_adapter: EfficientLoFTRAdapter):
+        """Test that calling match() after close() raises RuntimeError."""
+        mocked_adapter.close()
+        img = np.zeros((32, 32, 3), dtype=np.uint8)
+        with pytest.raises(RuntimeError, match="Inference session has been closed"):
+            mocked_adapter.match(img, img)
 
 
 class TestEfficientLoFTRIntegration:
@@ -231,17 +269,17 @@ class TestEfficientLoFTRIntegration:
         """Test contract conformance returning standard KeypointMatches dataclass."""
         with patch.object(EfficientLoFTRAdapter, "__init__", return_value=None):
             adapter = EfficientLoFTRAdapter()
-            adapter.session = MagicMock()
-            adapter.input_names = ["img0", "img1"]
+            adapter.runner = MagicMock()
+            adapter.runner.input_names = ["img0", "img1"]
             adapter._preprocess = MagicMock(side_effect=[
                 (np.zeros((1, 1, 32, 32), dtype=np.float32), np.array([1.0, 1.0])),
                 (np.zeros((1, 1, 32, 32), dtype=np.float32), np.array([1.0, 1.0])),
             ])
-            adapter.session.run.return_value = [
-                np.array([[5.0, 5.0]], dtype=np.float32),
-                np.array([[6.0, 6.0]], dtype=np.float32),
-                np.array([0.99], dtype=np.float32),
-            ]
+            adapter.runner.run.return_value = {
+                "mkpts0_f": DeviceTensor.from_numpy(np.array([[5.0, 5.0]], dtype=np.float32)),
+                "mkpts1_f": DeviceTensor.from_numpy(np.array([[6.0, 6.0]], dtype=np.float32)),
+                "mconf": DeviceTensor.from_numpy(np.array([0.99], dtype=np.float32)),
+            }
 
             arr_a = np.zeros((32, 32, 3), dtype=np.uint8)
             arr_b = np.zeros((32, 32, 3), dtype=np.uint8)

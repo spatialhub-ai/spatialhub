@@ -7,7 +7,8 @@ from typing import Any
 import cv2
 import numpy as np
 
-from spatialhub.core.runtime import create_ort_session, resolve_execution_providers, resolve_model_path
+from spatialhub.core.runtime import IOBindingRunner
+from spatialhub.core.tensor import DeviceTensor, as_numpy
 from spatialhub.structures import KeypointMatches
 from spatialhub.utils import load_image, to_color, validate_array
 
@@ -72,35 +73,26 @@ class EfficientLoFTRAdapter:
             filename = None
             repo_id = "SpatialHub/efficient-loftr-onnx"
 
-        # Resolve model path (local file or automatic download from HF Hub)
-        resolved_path = resolve_model_path(
+        self.runner: IOBindingRunner | None = IOBindingRunner.from_model(
             model_path=model_path,
             repo_id=repo_id,
             filename=filename,
+            providers=providers,
         )
-
-        resolved_providers = resolve_execution_providers(providers=providers)
-
-        # Initialize session via core runtime helper
-        self.session = create_ort_session(
-            model_path=resolved_path,
-            providers=resolved_providers,
-        )
-        self.input_names = [i.name for i in self.session.get_inputs()]
 
     def match(
         self,
-        image_a: np.ndarray | str | Path,
-        image_b: np.ndarray | str | Path,
+        image_a: np.ndarray | DeviceTensor | str | Path,
+        image_b: np.ndarray | DeviceTensor | str | Path,
         max_dim: int | None = 1024,
     ) -> KeypointMatches:
         """Perform semi-dense feature matching between two images.
 
         Args:
             image_a:
-                First image input as RGB/grayscale NumPy array with pixel values in [0, 255] or file path.
+                First image input as RGB/grayscale NumPy array, DeviceTensor, or file path.
             image_b:
-                Second image input as RGB/grayscale NumPy array with pixel values in [0, 255] or file path.
+                Second image input as RGB/grayscale NumPy array, DeviceTensor, or file path.
             max_dim:
                 Optional maximum spatial dimension to downscale input images before
                 matching. Keeps aspect ratio intact.
@@ -114,7 +106,7 @@ class EfficientLoFTRAdapter:
             RuntimeError:
                 If called after the inference session has been closed.
         """
-        if getattr(self, "session", None) is None:
+        if getattr(self, "runner", None) is None:
             raise RuntimeError("Inference session has been closed. Re-initialize adapter to match images.")
 
         # Preprocess images (grayscale conversion, resize to multiples of 32, normalize)
@@ -133,15 +125,16 @@ class EfficientLoFTRAdapter:
         tensor_a = np.pad(tensor_a, pad_a, mode="constant", constant_values=0)
         tensor_b = np.pad(tensor_b, pad_b, mode="constant", constant_values=0)
 
-        # Execute model inference
-        outputs = self.session.run(
-            ["mkpts0_f", "mkpts1_f", "mconf"],
+        outputs = self.runner.run(
             {
-                self.input_names[0]: tensor_a,
-                self.input_names[1]: tensor_b,
+                self.runner.input_names[0]: DeviceTensor.from_numpy(tensor_a, memory_format="nchw"),
+                self.runner.input_names[1]: DeviceTensor.from_numpy(tensor_b, memory_format="nchw"),
             },
+            output_device="cpu",
         )
-        mkpts0_raw, mkpts1_raw, mconf = outputs
+        mkpts0_raw = outputs["mkpts0_f"].numpy()
+        mkpts1_raw = outputs["mkpts1_f"].numpy()
+        mconf = outputs["mconf"].numpy()
 
         # Return empty result safely if no matches are found
         if len(mconf) == 0:
@@ -171,7 +164,7 @@ class EfficientLoFTRAdapter:
 
     def _preprocess(
         self,
-        img_input: np.ndarray | str | Path,
+        img_input: np.ndarray | DeviceTensor | str | Path,
         max_dim: int | None = 1024,
     ) -> tuple[np.ndarray, np.ndarray]:
         """Preprocess an input image for EfficientLoFTR.
@@ -180,7 +173,7 @@ class EfficientLoFTRAdapter:
         to multiples of 32, and normalizes to [0, 1] float32 tensor of shape (1, 1, H, W).
 
         Args:
-            img_input: Input image as file path or NumPy array with pixel values in [0, 255].
+            img_input: Input image as file path, NumPy array, or DeviceTensor with pixel values in [0, 255].
             max_dim: Optional maximum spatial dimension limit.
 
         Returns:
@@ -192,11 +185,12 @@ class EfficientLoFTRAdapter:
         """
         if isinstance(img_input, (str, Path)):
             img = load_image(img_input, color_mode="GRAY")
-        elif isinstance(img_input, np.ndarray):
-            validate_array("img_input", img_input, ndim=(2, 3))
-            img = to_color(img_input, "GRAY")
+        elif isinstance(img_input, (np.ndarray, DeviceTensor)):
+            img_arr = as_numpy(img_input)
+            validate_array("img_input", img_arr, ndim=(2, 3))
+            img = to_color(img_arr, "GRAY")
         else:
-            raise TypeError(f"img_input must be a str, Path, or np.ndarray, got {type(img_input).__name__}")
+            raise TypeError(f"img_input must be a str, Path, np.ndarray, or DeviceTensor, got {type(img_input).__name__}")
 
         orig_h, orig_w = img.shape
 
@@ -237,7 +231,8 @@ class EfficientLoFTRAdapter:
 
     def close(self) -> None:
         """Release underlying runtime inference session and memory resources."""
-        if getattr(self, "session", None) is not None:
-            self.session = None
+        if getattr(self, "runner", None) is not None:
+            self.runner.clear_binding()
+            self.runner = None
 
 

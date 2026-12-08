@@ -734,6 +734,31 @@ class TestIOBindingMockSession:
         assert runner.input_names == ["in_a"]
         assert runner.output_names == ["out_a"]
 
+    def test_spec_and_lifecycle(self):
+        import numpy as np
+
+        mock_sess = _create_mock_session(["in_a"], ["out_a"], lambda outs, feed: [feed["in_a"]])
+        mock_sess.get_inputs.return_value[0].shape = [1, 3, 224, 224]
+        mock_sess.get_inputs.return_value[0].type = "tensor(float)"
+        mock_sess.get_outputs.return_value[0].shape = [1, 1000]
+        mock_sess.get_outputs.return_value[0].type = "tensor(float)"
+
+        with IOBindingRunner(mock_sess) as runner:
+            info = runner.spec()
+            assert info["device"] == "cpu"
+            assert info["device_id"] == 0
+            assert info["providers"] == ["CPUExecutionProvider"]
+            assert info["inputs"] == [{"name": "in_a", "shape": [1, 3, 224, 224], "dtype": "tensor(float)"}]
+            assert info["outputs"] == [{"name": "out_a", "shape": [1, 1000], "dtype": "tensor(float)"}]
+
+        # close() is idempotent and subsequent operations fail clearly
+        runner.close()
+        assert runner.session is None
+        with pytest.raises(RuntimeError, match="IOBindingRunner has been closed"):
+            runner.spec()
+        with pytest.raises(RuntimeError, match="IOBindingRunner has been closed"):
+            runner.run({"in_a": np.zeros((1,), dtype=np.float32)})
+
 
 class TestIOBindingRealSession:
     """Tests IOBindingRunner against real ONNX models if available."""

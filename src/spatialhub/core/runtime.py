@@ -392,10 +392,38 @@ class IOBindingRunner:
         """Extract immutable signature describing input shape, dtype, and device residency."""
         return (val.shape, val.dtype.str, val.device, val.device_id)
 
+    def _require_open(self) -> None:
+        """Ensure underlying session and IOBinding have not been closed."""
+        if self.session is None or self.io_binding is None:
+            raise RuntimeError("IOBindingRunner has been closed.")
+
+    def spec(self) -> dict[str, Any]:
+        """Return model graph input/output specifications and active execution providers."""
+        self._require_open()
+
+        def _format_nodes(nodes: list[Any]) -> list[dict[str, Any]]:
+            return [
+                {
+                    "name": node.name,
+                    "shape": list(node.shape) if isinstance(node.shape, (list, tuple)) else node.shape,
+                    "dtype": node.type,
+                }
+                for node in nodes
+            ]
+
+        return {
+            "device": self.device,
+            "device_id": self.device_id,
+            "providers": list(self.session.get_providers()),
+            "inputs": _format_nodes(self.session.get_inputs()),
+            "outputs": _format_nodes(self.session.get_outputs()),
+        }
+
     def clear_binding(self) -> None:
         """Clear all active input and output bindings and release pinned buffer references."""
-        self.io_binding.clear_binding_inputs()
-        self.io_binding.clear_binding_outputs()
+        if self.io_binding is not None:
+            self.io_binding.clear_binding_inputs()
+            self.io_binding.clear_binding_outputs()
         self._bound_output_names.clear()
         self._bound_output_targets.clear()
         self._outputs_user_bound = False
@@ -405,10 +433,12 @@ class IOBindingRunner:
 
     def synchronize_inputs(self) -> None:
         """Synchronize upstream compute streams before reading bound inputs."""
+        self._require_open()
         self.io_binding.synchronize_inputs()
 
     def synchronize_outputs(self) -> None:
         """Synchronize execution compute streams before reading bound outputs."""
+        self._require_open()
         self.io_binding.synchronize_outputs()
 
     def bind_input(
@@ -428,6 +458,7 @@ class IOBindingRunner:
         """
         if name not in self.input_names:
             raise ValueError(f"Unknown input node '{name}'. Valid model inputs are: {self.input_names}")
+        self._require_open()
 
         dt = as_device_tensor(tensor)
 
@@ -475,6 +506,7 @@ class IOBindingRunner:
         """
         if name not in self.output_names:
             raise ValueError(f"Unknown output node '{name}'. Valid model outputs are: {self.output_names}")
+        self._require_open()
 
         target_device = self._resolve_device(device)
         target_device_id = self._default_device_id(target_device, device_id)
@@ -543,6 +575,7 @@ class IOBindingRunner:
         Returns:
             Dictionary mapping output node names to DeviceTensor instances.
         """
+        self._require_open()
         target_out_dev = self._resolve_device(output_device)
 
         if feed_dict is not None:
@@ -590,4 +623,22 @@ class IOBindingRunner:
             _, out_device_id = self._bound_output_targets.get(name, default_out_target)
             out_dict[name] = DeviceTensor.from_ortvalue(val, device_id=out_device_id)
         return out_dict
+
+    def close(self) -> None:
+        """Release active bindings and underlying inference session reference."""
+        self.clear_binding()
+        self.io_binding = None  # type: ignore[assignment]
+        self.session = None  # type: ignore[assignment]
+
+    def __enter__(self) -> IOBindingRunner:
+        self._require_open()
+        return self
+
+    def __exit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc_val: BaseException | None,
+        exc_tb: Any | None,
+    ) -> None:
+        self.close()
 

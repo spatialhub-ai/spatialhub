@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 from pathlib import Path
 from unittest.mock import MagicMock, patch
+import numpy as np
 import onnxruntime as ort
 import pytest
 
@@ -312,14 +313,60 @@ class TestResolveExecutionProviders:
             assert providers == [
                 "CUDAExecutionProvider",
                 "TensorrtExecutionProvider",
-                "DmlExecutionProvider",
                 "CPUExecutionProvider",
             ]
+
+    def test_resolve_tensorrt_shorthand(self):
+        mock_avail = ["TensorrtExecutionProvider", "CUDAExecutionProvider", "CPUExecutionProvider"]
+        with patch("onnxruntime.get_available_providers", return_value=mock_avail):
+            assert resolve_execution_providers(providers="tensorrt") == [
+                "TensorrtExecutionProvider",
+                "CUDAExecutionProvider",
+                "CPUExecutionProvider",
+            ]
+            assert resolve_execution_providers(providers="trt") == [
+                "TensorrtExecutionProvider",
+                "CUDAExecutionProvider",
+                "CPUExecutionProvider",
+            ]
+        with patch("onnxruntime.get_available_providers", return_value=["CPUExecutionProvider"]):
+            with pytest.raises(RuntimeError, match="TensorrtExecutionProvider"):
+                resolve_execution_providers(providers="tensorrt")
 
     def test_resolve_explicit_custom_vendor_providers(self):
         rocm_chain = ["ROCMExecutionProvider", "CPUExecutionProvider"]
         providers = resolve_execution_providers(providers=rocm_chain)
         assert providers == rocm_chain
+
+    def test_resolve_none_default_and_tuple_provider(self):
+        with patch("onnxruntime.get_available_providers", return_value=["CUDAExecutionProvider", "CPUExecutionProvider"]):
+            assert resolve_execution_providers(providers=None) == ["CUDAExecutionProvider", "CPUExecutionProvider"]
+            assert resolve_execution_providers(providers="default") == ["CUDAExecutionProvider", "CPUExecutionProvider"]
+        spec = ("CUDAExecutionProvider", {"device_id": 1})
+        assert resolve_execution_providers(providers=spec) == [spec]
+
+    def test_resolve_tensorrt_engine_cache_options(self, tmp_path):
+        cache_dir = tmp_path / "trt_cache"
+        mock_avail = ["CUDAExecutionProvider", "TensorrtExecutionProvider", "CPUExecutionProvider"]
+        with patch("onnxruntime.get_available_providers", return_value=mock_avail):
+            providers = resolve_execution_providers(
+                providers="tensorrt",
+                trt_cache_dir=cache_dir,
+                trt_fp16=False,
+            )
+        assert cache_dir.is_dir()
+        assert providers == [
+            (
+                "TensorrtExecutionProvider",
+                {
+                    "trt_engine_cache_enable": True,
+                    "trt_engine_cache_path": str(cache_dir),
+                    "trt_fp16_enable": False,
+                },
+            ),
+            "CUDAExecutionProvider",
+            "CPUExecutionProvider",
+        ]
 
 
 def _create_mock_session(input_names: list[str], output_names: list[str], run_side_effect) -> MagicMock:
@@ -375,8 +422,9 @@ class TestIOBindingMockSession:
 
     def test_invalid_device_raises(self):
         mock_sess = _create_mock_session(["in_a"], ["out_a"], lambda outs, feed: [np.zeros(1)])
+        runner = IOBindingRunner(mock_sess)
         with pytest.raises(ValueError, match="Invalid device 'tpu'"):
-            IOBindingRunner(mock_sess, device="tpu")
+            runner.bind_output("out_a", device="tpu")
 
     def test_device_id_resolution_from_active_provider(self):
         mock_sess = _create_mock_session(["in_a"], ["out_a"], lambda outs, feed: [np.zeros(1)])
@@ -561,16 +609,6 @@ class TestIOBindingMockSession:
         )
         assert wrapped._pinned_inputs["in_a"] is cuda_slice
 
-        class Buffer:
-            def read_into(self, buffer, size=-1, offset=0, write_offset=0):
-                src = np.array([[7.0, 8.0, 9.0]], dtype=np.float32).tobytes()
-                memoryview(buffer).cast("B")[write_offset : write_offset + len(src)] = src
-
-        gl_dt = DeviceTensor.from_gl(Buffer(), shape=(1, 3), dtype=np.float32)
-        wrapped.bind_input("in_a", gl_dt)
-        assert wrapped.io_binding.bind_cpu_input.call_count == 3
-        np.testing.assert_array_equal(wrapped.io_binding.bind_cpu_input.call_args[0][1], np.array([[7.0, 8.0, 9.0]], dtype=np.float32))
-
     def test_device_tensor_output_binding_and_validation(self):
         import numpy as np
 
@@ -701,7 +739,8 @@ class TestIOBindingMockSession:
 
         mock_sess = _create_mock_session(["in_a"], ["out_a"], mock_run)
         mock_sess.get_providers.return_value = ["CUDAExecutionProvider"]
-        wrapped = IOBindingRunner(mock_sess, device="cuda", device_id=1)
+        mock_sess.get_provider_options.return_value = {"CUDAExecutionProvider": {"device_id": "1"}}
+        wrapped = IOBindingRunner(mock_sess)
 
         # CUDA:1 runner returning CPU output must tag device_id == 0 on CPU DeviceTensor
         out = wrapped.run({"in_a": np.array([1.0], dtype=np.float32)}, output_device="cpu")
@@ -759,6 +798,45 @@ class TestIOBindingMockSession:
         with pytest.raises(RuntimeError, match="IOBindingRunner has been closed"):
             runner.run({"in_a": np.zeros((1,), dtype=np.float32)})
 
+    def test_from_bytes_and_from_model_with_trt_cache(self, tmp_path: Path):
+        mock_sess = _create_mock_session(["in_a"], ["out_a"], lambda outs, feed: [feed["in_a"]])
+        with patch("spatialhub.core.runtime.resolve_execution_providers", return_value=["CPUExecutionProvider"]) as mock_provs, \
+             patch("onnxruntime.InferenceSession", return_value=mock_sess) as mock_ort_sess:
+            runner = IOBindingRunner.from_bytes(b"onnx-bytes", providers="cpu", trt_cache_dir=tmp_path)
+            assert runner.session is mock_sess
+            mock_provs.assert_called_once_with(providers="cpu", trt_cache_dir=tmp_path, trt_fp16=True)
+            assert mock_ort_sess.call_args.args[0] == b"onnx-bytes"
+
+        fake_path = tmp_path / "model.onnx"
+        with patch("spatialhub.core.runtime.resolve_model_path", return_value=fake_path), \
+             patch("spatialhub.core.runtime.resolve_execution_providers", return_value=["CPUExecutionProvider"]) as mock_provs, \
+             patch("spatialhub.core.runtime.create_ort_session", return_value=mock_sess):
+            runner = IOBindingRunner.from_model(model_path=fake_path, providers="tensorrt", trt_cache_dir=tmp_path, trt_fp16=False)
+            assert runner.session is mock_sess
+            mock_provs.assert_called_once_with(providers="tensorrt", trt_cache_dir=tmp_path, trt_fp16=False)
+
+    def test_synchronize_inputs_non_contiguous_bind_and_none_feed(self):
+        captured: dict[str, np.ndarray] = {}
+
+        def mock_run(out_names, feed):
+            captured["in_a"] = feed["in_a"]
+            return [feed["in_a"] * 2.0]
+
+        mock_sess = _create_mock_session(["in_a"], ["out_a"], mock_run)
+        runner = IOBindingRunner(mock_sess)
+
+        non_contig = np.arange(12, dtype=np.float32).reshape(3, 4)[:, ::2]
+        assert not non_contig.flags["C_CONTIGUOUS"]
+        runner.bind_input("in_a", non_contig)
+        runner.synchronize_inputs()
+        mock_sess.io_binding.return_value.synchronize_inputs.assert_called_once()
+        assert captured == {}
+
+        out = runner.run(feed_dict=None)
+        assert runner.output_names == ["out_a"]
+        np.testing.assert_allclose(out["out_a"].numpy(), non_contig * 2.0)
+        assert captured["in_a"].flags["C_CONTIGUOUS"]
+
 
 class TestIOBindingRealSession:
     """Tests IOBindingRunner against real ONNX models if available."""
@@ -798,7 +876,7 @@ class TestIOBindingRealSession:
         if "CUDAExecutionProvider" not in refine_session.get_providers():
             pytest.skip("CUDAExecutionProvider is not active for this session")
 
-        wrapped = IOBindingRunner(refine_session, device="cuda")
+        wrapped = IOBindingRunner(refine_session)
         a = np.zeros((1, 6, 160, 160), dtype=np.float32)
         b = np.zeros((1, 6, 160, 160), dtype=np.float32)
 
@@ -824,7 +902,7 @@ class TestIOBindingRealSession:
         if "CUDAExecutionProvider" not in refine_session.get_providers():
             pytest.skip("CUDAExecutionProvider is not active for this session")
 
-        wrapped = IOBindingRunner(refine_session, device="cuda")
+        wrapped = IOBindingRunner(refine_session)
         a_host = np.zeros((2, 6, 160, 160), dtype=np.float32)
         b_host = np.zeros((2, 6, 160, 160), dtype=np.float32)
         a_host[1] = 0.25

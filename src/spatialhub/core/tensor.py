@@ -38,7 +38,7 @@ _ORT_DTYPE_MAP: dict[str, np.dtype] = {
 
 
 class DeviceTensor:
-    """Unified buffer wrapper over host NumPy arrays, ORT OrtValues, OpenGL handles, and vendor buffers."""
+    """Unified linear buffer wrapper over host NumPy arrays, ORT OrtValues, and CUDA pointers."""
 
     def __init__(
         self,
@@ -50,12 +50,9 @@ class DeviceTensor:
         memory_format: MemoryFormat = "generic",
         host_array: np.ndarray | None = None,
         ort_value: ort.OrtValue | None = None,
-        gl_handle: Any | None = None,
         raw_ptr: int = 0,
         byte_offset: int = 0,
-        vendor_handle: Any | None = None,
         owner: Any | None = None,
-        owns_handle: bool = False,
         host_downloader: Callable[[DeviceTensor], np.ndarray] | None = None,
     ) -> None:
         """Initialize a DeviceTensor descriptor around host or device storage.
@@ -63,17 +60,14 @@ class DeviceTensor:
         Args:
             shape: Tensor dimensions tuple.
             dtype: Element NumPy data type.
-            device: Memory device identifier ('cpu', 'cuda', 'rocm', 'dml', 'gl', etc.).
+            device: Memory device identifier ('cpu' or 'cuda').
             device_id: Accelerator device ordinal (default: 0).
             memory_format: Layout descriptor tag (default: 'generic').
             host_array: Host NumPy backing array when device is 'cpu'.
             ort_value: ONNX Runtime OrtValue handle.
-            gl_handle: ModernGL Texture or Buffer handle.
             raw_ptr: Base linear memory pointer address.
             byte_offset: Byte offset from the base storage pointer for views.
-            vendor_handle: Optional opaque vendor memory handle.
             owner: Owning object kept alive as long as this tensor view exists.
-            owns_handle: Whether release() should destroy gl_handle.
             host_downloader: Optional callback materializing a host array via
                 tensor.data_ptr(), tensor.shape, and tensor.dtype.
 
@@ -93,12 +87,9 @@ class DeviceTensor:
         # Reserve _host strictly for CPU-native tensors so GPU tensors never serve stale cached frames.
         self._host = host_array if self._device == "cpu" else None
         self._ort_value = ort_value
-        self._gl_handle = gl_handle
         self._raw_ptr = int(raw_ptr)
         self._byte_offset = int(byte_offset)
-        self._vendor_handle = vendor_handle
         self._owner = owner
-        self._owns_handle = bool(owns_handle)
         self._host_downloader = host_downloader
 
     @classmethod
@@ -144,29 +135,6 @@ class DeviceTensor:
             memory_format=memory_format,
             host_array=host_arr,
             ort_value=ort_value,
-        )
-
-    @classmethod
-    def from_gl(
-        cls,
-        gl_handle: Any,
-        shape: tuple[int, ...],
-        dtype: np.dtype | type,
-        *,
-        memory_format: MemoryFormat = "hwc",
-        owns_handle: bool = False,
-        owner: Any | None = None,
-    ) -> DeviceTensor:
-        """Wrap a ModernGL Texture or Buffer."""
-        return cls(
-            shape=shape,
-            dtype=dtype,
-            device="gl",
-            device_id=0,
-            memory_format=memory_format,
-            gl_handle=gl_handle,
-            owns_handle=owns_handle,
-            owner=owner,
         )
 
     @classmethod
@@ -247,7 +215,7 @@ class DeviceTensor:
 
     @property
     def device(self) -> str:
-        """Memory device identifier ('cpu', 'cuda', 'rocm', 'dml', 'gl', etc.)."""
+        """Memory device identifier ('cpu' or 'cuda')."""
         return self._device
 
     @property
@@ -298,7 +266,6 @@ class DeviceTensor:
             ort_value=self._ort_value,
             raw_ptr=self._raw_ptr,
             byte_offset=byte_offset,
-            vendor_handle=self._vendor_handle,
             owner=self._owner if self._owner is not None else self,
             host_downloader=self._host_downloader,
         )
@@ -308,12 +275,10 @@ class DeviceTensor:
 
         Raises:
             ValueError: If element counts mismatch or host storage is non-contiguous.
-            RuntimeError: If backed by a non-linear OpenGL handle or released storage.
+            RuntimeError: If backed by released or unbacked storage.
         """
         if int(np.prod(new_shape)) != self.size:
             raise ValueError(f"Cannot reshape tensor of size {self.size} into {new_shape}")
-        if self._gl_handle is not None:
-            raise RuntimeError("Reshape view is not supported directly on OpenGL Texture/Buffer handles.")
         if self._host is not None:
             if not self.is_contiguous_view:
                 raise ValueError("Zero-copy view() requires a C-contiguous host array.")
@@ -321,7 +286,7 @@ class DeviceTensor:
                 self._host.reshape(new_shape),
                 memory_format=memory_format or self._memory_format,
             )
-        if self._ort_value is None and not self._raw_ptr and self._vendor_handle is None:
+        if self._ort_value is None and not self._raw_ptr:
             raise RuntimeError("Cannot create view over released or unbacked DeviceTensor.")
         return self._linear_view(new_shape, self._byte_offset, memory_format=memory_format)
 
@@ -354,7 +319,7 @@ class DeviceTensor:
             fmt = self._resolve_slice_memory_format(sliced.ndim, dropped_leading=is_leading_int)
             return DeviceTensor.from_numpy(sliced, memory_format=fmt)
 
-        if not self._shape or self._gl_handle is not None:
+        if not self._shape:
             sliced = self.numpy()[index]
             fmt = self._resolve_slice_memory_format(sliced.ndim, dropped_leading=is_leading_int)
             return DeviceTensor.from_numpy(sliced, memory_format=fmt)
@@ -410,11 +375,6 @@ class DeviceTensor:
             return self._ort_value
         return None
 
-    @property
-    def gl_handle(self) -> Any | None:
-        """Underlying ModernGL Texture or Buffer handle, if GL-backed."""
-        return self._gl_handle
-
     def numpy(self) -> np.ndarray:
         """Return host NumPy array; downloads lazily without caching when stored on GPU."""
         if self._host is not None:
@@ -427,21 +387,6 @@ class DeviceTensor:
             flat = arr.reshape(-1).view(np.uint8)
             sliced = flat[self._byte_offset : self._byte_offset + self.nbytes]
             return sliced.view(self._dtype).reshape(self._shape)
-
-        if self._gl_handle is not None:
-            gl_type = type(self._gl_handle).__name__
-            if gl_type == "Buffer":
-                out = np.empty(self._shape, dtype=self._dtype)
-                self._gl_handle.read_into(out, size=self.nbytes)
-                return out
-            if gl_type == "Texture":
-                out = np.empty(self._shape, dtype=self._dtype)
-                self._gl_handle.read_into(out, alignment=1)
-                return out
-            if hasattr(self._gl_handle, "read"):
-                raw = self._gl_handle.read()
-                return np.frombuffer(raw, dtype=self._dtype).reshape(self._shape)
-            raise TypeError(f"Unsupported OpenGL handle type: {gl_type}")
 
         if self._host_downloader is not None:
             return self._host_downloader(self)
@@ -462,22 +407,11 @@ class DeviceTensor:
             return np.array(arr, dtype=dtype, copy=True)
         return arr.astype(dtype, copy=False) if dtype is not None else arr
 
-    def cpu(self) -> DeviceTensor:
-        """Return a host CPU-backed DeviceTensor (zero-copy if already on CPU)."""
-        if self._device == "cpu":
-            return self
-        return DeviceTensor.from_numpy(self.numpy(), memory_format=self._memory_format)
-
     def release(self) -> None:
-        """Release owned resources and clear all backing references and pointers."""
-        if self._owns_handle and self._gl_handle is not None and hasattr(self._gl_handle, "release"):
-            self._gl_handle.release()
-        self._gl_handle = None
-        self._vendor_handle = None
+        """Release owned references and clear backing pointers."""
         self._ort_value = None
         self._host = None
         self._owner = None
-        self._owns_handle = False
         self._raw_ptr = 0
         self._byte_offset = 0
         self._host_downloader = None

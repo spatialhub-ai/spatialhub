@@ -25,19 +25,10 @@ logger = logging.getLogger(__name__)
 
 from .tensor import DeviceTensor, as_device_tensor
 
-VALID_IO_DEVICES = {"cpu", "cuda"}
-_DIRECT_PTR_DEVICES = {"cuda"}
-_PROVIDER_TO_DEVICE: dict[str, str] = {
-    "cudaexecutionprovider": "cuda",
-    "tensorrtexecutionprovider": "cuda",
-    "cpuexecutionprovider": "cpu",
-}
-SUPPORTED_PROVIDER_SHORTHANDS = {"auto", "cpu", "cuda", "gpu"}
+VALID_IO_DEVICES = ("cpu", "cuda")
 ACCELERATED_PROVIDERS_PRIORITY = (
     "CUDAExecutionProvider",
     "TensorrtExecutionProvider",
-    "ROCMExecutionProvider",
-    "DmlExecutionProvider",
 )
 
 
@@ -214,41 +205,71 @@ def create_ort_session(
     return session
 
 
+def _apply_trt_cache_options(
+    providers: list[str | tuple[str, dict[str, Any]]],
+    trt_cache_dir: str | Path | None,
+    trt_fp16: bool,
+) -> list[str | tuple[str, dict[str, Any]]]:
+    """Attach TensorRT engine cache options to bare TensorrtExecutionProvider entries."""
+    if trt_cache_dir is None:
+        return providers
+    cache_path = Path(trt_cache_dir)
+    cache_path.mkdir(parents=True, exist_ok=True)
+    trt_opts: dict[str, Any] = {
+        "trt_engine_cache_enable": True,
+        "trt_engine_cache_path": str(cache_path),
+        "trt_fp16_enable": bool(trt_fp16),
+    }
+    return [
+        ("TensorrtExecutionProvider", trt_opts) if p == "TensorrtExecutionProvider" else p
+        for p in providers
+    ]
+
+
 def resolve_execution_providers(
     providers: list[str | tuple[str, dict[str, Any]]] | tuple[str, dict[str, Any]] | str | None = None,
+    *,
+    trt_cache_dir: str | Path | None = None,
+    trt_fp16: bool = True,
 ) -> list[str | tuple[str, dict[str, Any]]]:
     """Resolve ONNX Runtime execution provider configuration list.
 
-    Translates shorthand aliases ('auto', 'cuda', 'gpu', 'cpu'), full provider names,
+    Translates shorthand aliases ('auto', 'cuda', 'tensorrt', 'trt', 'gpu', 'cpu'), full provider names,
     or explicit provider specifications into an ordered provider list for session initialization.
 
     Args:
         providers: Execution provider specification. Accepts:
-            - None or 'auto': Automatically select best available hardware providers with CPU fallback.
+            - None or 'auto': Automatically select available CUDA/TensorRT providers with CPU fallback.
             - 'cpu': Target host CPU ('CPUExecutionProvider').
             - 'cuda': Target NVIDIA CUDA ('CUDAExecutionProvider', 'CPUExecutionProvider').
-            - 'gpu': Target any accelerated GPU provider available on the host.
+            - 'tensorrt' or 'trt': Target NVIDIA TensorRT with CUDA/CPU fallback.
+            - 'gpu': Target any accelerated CUDA/TensorRT provider available on the host.
             - Full provider name string: e.g., 'CUDAExecutionProvider', 'CPUExecutionProvider'.
             - Explicit provider list: Sequence of provider names or (name, options) tuples.
+        trt_cache_dir: Optional directory for persistent TensorRT engine caching.
+        trt_fp16: Enable FP16 mode when configuring TensorRT engine caching (default: True).
 
     Returns:
         list[str | tuple[str, dict[str, Any]]]: Ordered provider list for InferenceSession initialization.
 
     Raises:
         ValueError: If a string provider or shorthand is unrecognized.
-        RuntimeError: If 'cuda' or 'gpu' is requested but no suitable provider is available.
+        RuntimeError: If 'cuda', 'tensorrt', or 'gpu' is requested but unavailable.
     """
     avail = ort.get_available_providers()
+    active_gpu = [p for p in ACCELERATED_PROVIDERS_PRIORITY if p in avail]
 
     if providers is None:
-        active = [p for p in ACCELERATED_PROVIDERS_PRIORITY if p in avail]
-        return [*active, "CPUExecutionProvider"] if active else ["CPUExecutionProvider"]
+        resolved: list[str | tuple[str, dict[str, Any]]] = (
+            [*active_gpu, "CPUExecutionProvider"] if active_gpu else ["CPUExecutionProvider"]
+        )
+        return _apply_trt_cache_options(resolved, trt_cache_dir, trt_fp16)
 
     if isinstance(providers, str):
         target = providers.lower().strip()
         if target in ("auto", "default"):
-            active = [p for p in ACCELERATED_PROVIDERS_PRIORITY if p in avail]
-            return [*active, "CPUExecutionProvider"] if active else ["CPUExecutionProvider"]
+            resolved = [*active_gpu, "CPUExecutionProvider"] if active_gpu else ["CPUExecutionProvider"]
+            return _apply_trt_cache_options(resolved, trt_cache_dir, trt_fp16)
         if target == "cpu":
             return ["CPUExecutionProvider"]
         if target == "cuda":
@@ -258,30 +279,41 @@ def resolve_execution_providers(
                     f"Available providers: {avail}"
                 )
             return ["CUDAExecutionProvider", "CPUExecutionProvider"]
+        if target in ("tensorrt", "trt"):
+            if "TensorrtExecutionProvider" not in avail:
+                raise RuntimeError(
+                    f"TensorRT execution was requested, but 'TensorrtExecutionProvider' is not available. "
+                    f"Available providers: {avail}"
+                )
+            resolved = (
+                ["TensorrtExecutionProvider", "CUDAExecutionProvider", "CPUExecutionProvider"]
+                if "CUDAExecutionProvider" in avail
+                else ["TensorrtExecutionProvider", "CPUExecutionProvider"]
+            )
+            return _apply_trt_cache_options(resolved, trt_cache_dir, trt_fp16)
         if target == "gpu":
-            active = [p for p in ACCELERATED_PROVIDERS_PRIORITY if p in avail]
-            if not active:
+            if not active_gpu:
                 raise RuntimeError(
                     f"GPU execution was requested, but no accelerated provider is available. "
                     f"Available providers: {avail}"
                 )
-            return [*active, "CPUExecutionProvider"]
+            return _apply_trt_cache_options([*active_gpu, "CPUExecutionProvider"], trt_cache_dir, trt_fp16)
 
         # Case-insensitive match against registered ORT provider names
         matched_provider = next((p for p in avail if p.lower() == target), None)
         if matched_provider is not None:
-            return [matched_provider]
+            return _apply_trt_cache_options([matched_provider], trt_cache_dir, trt_fp16)
 
         raise ValueError(
             f"Unrecognized execution provider '{providers}'. "
-            f"Supported shorthands: 'auto', 'cpu', 'cuda', 'gpu'. "
+            f"Supported shorthands: 'auto', 'cpu', 'cuda', 'tensorrt', 'trt', 'gpu'. "
             f"Available providers on this system: {avail}"
         )
 
     if isinstance(providers, tuple):
-        return [providers]
+        return _apply_trt_cache_options([providers], trt_cache_dir, trt_fp16)
 
-    return list(providers)
+    return _apply_trt_cache_options(list(providers), trt_cache_dir, trt_fp16)
 
 
 class IOBindingRunner:
@@ -290,15 +322,11 @@ class IOBindingRunner:
     def __init__(
         self,
         session: ort.InferenceSession,
-        device: str | None = None,
-        device_id: int | None = None,
     ) -> None:
         """Initialize IOBindingRunner wrapper around an active ONNX Runtime InferenceSession.
 
         Args:
             session: Active ONNX Runtime InferenceSession instance.
-            device: Target execution device ('cuda', 'cpu'). If None, resolved from active provider.
-            device_id: Target GPU device ordinal. If None, resolved from active provider options.
         """
         self.session = session
 
@@ -306,18 +334,13 @@ class IOBindingRunner:
         self.output_names: list[str] = [out.name for out in session.get_outputs()]
 
         active_provider = session.get_providers()[0]
+        self.device = (
+            "cuda"
+            if active_provider.lower() in ("cudaexecutionprovider", "tensorrtexecutionprovider")
+            else "cpu"
+        )
 
-        if device is not None:
-            dev = device.lower().strip()
-            if dev not in VALID_IO_DEVICES:
-                raise ValueError(f"Invalid device '{device}'. Supported devices are: {sorted(VALID_IO_DEVICES)}")
-            self.device = dev
-        else:
-            self.device = _PROVIDER_TO_DEVICE.get(active_provider.lower(), "cpu")
-
-        if device_id is not None:
-            self.device_id = int(device_id)
-        elif self.device in _DIRECT_PTR_DEVICES:
+        if self.device == "cuda":
             prov_opts = session.get_provider_options().get(active_provider, {})
             try:
                 self.device_id = int(prov_opts.get("device_id", 0))
@@ -343,8 +366,8 @@ class IOBindingRunner:
         providers: list[str | tuple[str, dict[str, Any]]] | tuple[str, dict[str, Any]] | str | None = None,
         session_options: ort.SessionOptions | None = None,
         log_severity_level: int | None = None,
-        device: str | None = None,
-        device_id: int | None = None,
+        trt_cache_dir: str | Path | None = None,
+        trt_fp16: bool = True,
     ) -> IOBindingRunner:
         """Resolve a model path, configure execution providers, and create an IOBindingRunner.
 
@@ -355,8 +378,8 @@ class IOBindingRunner:
             providers: Execution provider shorthand, provider name, or explicit provider list.
             session_options: Custom ONNX Runtime SessionOptions instance.
             log_severity_level: Session logging severity level.
-            device: Target execution device ('cuda' or 'cpu'). If None, resolved from active provider.
-            device_id: Target GPU device ordinal. If None, resolved from active provider options.
+            trt_cache_dir: Optional directory for persistent TensorRT engine caching.
+            trt_fp16: Enable FP16 mode when configuring TensorRT engine caching (default: True).
 
         Returns:
             Initialized IOBindingRunner wrapping the created InferenceSession.
@@ -366,20 +389,57 @@ class IOBindingRunner:
             repo_id=repo_id,
             filename=filename,
         )
-        resolved_providers = resolve_execution_providers(providers=providers)
+        if trt_cache_dir is not None:
+            resolved_providers = resolve_execution_providers(
+                providers=providers,
+                trt_cache_dir=trt_cache_dir,
+                trt_fp16=trt_fp16,
+            )
+        else:
+            resolved_providers = resolve_execution_providers(providers=providers)
         session = create_ort_session(
             model_path=resolved_path,
             providers=resolved_providers,
             session_options=session_options,
             log_severity_level=log_severity_level,
         )
-        return cls(session=session, device=device, device_id=device_id)
+        return cls(session=session)
+
+    @classmethod
+    def from_bytes(
+        cls,
+        model_bytes: bytes,
+        providers: list[str | tuple[str, dict[str, Any]]] | tuple[str, dict[str, Any]] | str | None = None,
+        session_options: ort.SessionOptions | None = None,
+        trt_cache_dir: str | Path | None = None,
+        trt_fp16: bool = True,
+    ) -> IOBindingRunner:
+        """Create an IOBindingRunner from serialized ONNX protobuf bytes.
+
+        Args:
+            model_bytes: Serialized ONNX model bytes.
+            providers: Execution provider shorthand, provider name, or explicit provider list.
+            session_options: Custom ONNX Runtime SessionOptions instance.
+            trt_cache_dir: Optional directory for persistent TensorRT engine caching.
+            trt_fp16: Enable FP16 mode when configuring TensorRT engine caching (default: True).
+
+        Returns:
+            Initialized IOBindingRunner wrapping the created InferenceSession.
+        """
+        resolved = resolve_execution_providers(
+            providers=providers,
+            trt_cache_dir=trt_cache_dir,
+            trt_fp16=trt_fp16,
+        )
+        opts = session_options if session_options is not None else ort.SessionOptions()
+        session = ort.InferenceSession(model_bytes, sess_options=opts, providers=resolved)
+        return cls(session=session)
 
     def _resolve_device(self, device: str | None) -> str:
         """Resolve and validate memory target device against supported devices."""
         dev = self.device if device is None else str(device).lower().strip()
         if dev not in VALID_IO_DEVICES:
-            raise ValueError(f"Invalid device '{device}'. Supported devices are: {sorted(VALID_IO_DEVICES)}")
+            raise ValueError(f"Invalid device '{device}'. Supported devices are: {list(VALID_IO_DEVICES)}")
         return dev
 
     def _default_device_id(self, device: str, device_id: int | None = None) -> int:
@@ -467,7 +527,7 @@ class IOBindingRunner:
             self._pinned_inputs[name] = dt
             return
 
-        if dt.device in _DIRECT_PTR_DEVICES:
+        if dt.device == "cuda":
             self.io_binding.bind_input(
                 name=name,
                 device_type=dt.device,
@@ -521,7 +581,7 @@ class IOBindingRunner:
                 resolved_dev = buffer.device if buffer.device in VALID_IO_DEVICES else target_device
                 resolved_dev_id = 0 if resolved_dev == "cpu" else buffer.device_id
                 self.io_binding.bind_ortvalue_output(name, buffer.ort_value)
-            elif buffer.device in _DIRECT_PTR_DEVICES:
+            elif buffer.device == "cuda":
                 resolved_dev = buffer.device
                 resolved_dev_id = buffer.device_id
                 self.io_binding.bind_output(
@@ -535,7 +595,7 @@ class IOBindingRunner:
             else:
                 raise TypeError(
                     f"Unsupported DeviceTensor backing for pre-bound output on device='{buffer.device}'. "
-                    f"Expected an OrtValue-backed or direct-pointer-backed ({sorted(_DIRECT_PTR_DEVICES)}) DeviceTensor."
+                    "Expected an OrtValue-backed or CUDA-pointer-backed DeviceTensor."
                 )
             self._pinned_outputs[name] = buffer
         else:

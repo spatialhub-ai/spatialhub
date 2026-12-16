@@ -10,15 +10,6 @@ import pytest
 
 from spatialhub.core import DeviceTensor, as_device_tensor, as_numpy
 
-try:
-    import moderngl
-
-    _ctx = moderngl.create_context(standalone=True)
-    _ctx.release()
-    MODERNGL_AVAILABLE = True
-except Exception:
-    MODERNGL_AVAILABLE = False
-
 
 class TestDeviceTensorHostAndValidation:
     """Tests host NumPy wrapping, metadata, validation, and NumPy protocol."""
@@ -39,7 +30,6 @@ class TestDeviceTensorHostAndValidation:
         assert t_view.memory_format == "hw"
         assert t_view.data_ptr() == arr.ctypes.data
         assert t_copy.data_ptr() != arr.ctypes.data
-        assert t_view.cpu() is t_view
 
         np.testing.assert_array_equal(np.asarray(t_view), arr)
         np.testing.assert_array_equal(np.asarray(t_view, dtype=np.float64), arr.astype(np.float64))
@@ -250,9 +240,6 @@ class TestDeviceTensorOrtValueAndGPUSemantics:
         assert s_step.device == "cpu"
         np.testing.assert_array_equal(s_step.numpy(), raw[::2])
 
-        assert t.cpu().device == "cpu"
-        np.testing.assert_array_equal(t.cpu().numpy(), raw)
-
     def test_0d_scalar_gpu_tensor_indexing(self):
         scalar = np.array(3.5, dtype=np.float32)
         mock_ov = MagicMock(spec=ort.OrtValue)
@@ -313,65 +300,3 @@ class TestDeviceTensorPointerAndLifetime:
             t.data_ptr()
         with pytest.raises(RuntimeError, match="Cannot materialize"):
             t.numpy()
-
-
-class TestDeviceTensorOpenGL:
-    """Tests ModernGL Texture/Buffer handling, GL slicing, and release ownership."""
-
-    def test_mock_texture_and_buffer_read_into_dispatch(self):
-        class Buffer:
-            def read_into(self, dst, size=-1):
-                dst.fill(2.0)
-
-        class Texture:
-            def read_into(self, dst, level=0, alignment=1, write_offset=0):
-                assert alignment == 1
-                dst.fill(7.0)
-
-        t_buf = DeviceTensor.from_gl(Buffer(), shape=(2, 3), dtype=np.float32)
-        np.testing.assert_array_equal(t_buf.numpy(), np.full((2, 3), 2.0, dtype=np.float32))
-
-        t_tex = DeviceTensor.from_gl(Texture(), shape=(2, 3, 4), dtype=np.float32)
-        np.testing.assert_array_equal(t_tex.numpy(), np.full((2, 3, 4), 7.0, dtype=np.float32))
-
-        # Slicing GL tensor returns a valid CPU DeviceTensor, never a broken zombie GL handle
-        sliced = t_tex[0]
-        assert sliced.device == "cpu"
-        assert sliced.gl_handle is None
-        np.testing.assert_array_equal(sliced.numpy(), np.full((3, 4), 7.0, dtype=np.float32))
-
-        with pytest.raises(RuntimeError, match="Reshape view is not supported"):
-            t_tex.view((6, 4))
-
-    def test_gl_ownership_release(self):
-        owned_handle = MagicMock()
-        borrowed_handle = MagicMock()
-
-        t_owned = DeviceTensor.from_gl(owned_handle, shape=(4, 4), dtype=np.float32, owns_handle=True)
-        t_borrowed = DeviceTensor.from_gl(borrowed_handle, shape=(4, 4), dtype=np.float32, owns_handle=False)
-
-        t_owned.release()
-        t_borrowed.release()
-
-        owned_handle.release.assert_called_once()
-        borrowed_handle.release.assert_not_called()
-
-    @pytest.mark.skipif(not MODERNGL_AVAILABLE, reason="ModernGL context required")
-    def test_real_moderngl_texture_and_buffer(self):
-        ctx = moderngl.create_context(standalone=True)
-        try:
-            tex_arr = np.arange(4 * 3 * 3, dtype=np.float32).reshape(3, 4, 3)
-            tex = ctx.texture((4, 3), 3, tex_arr, dtype="f4")
-            t_tex = DeviceTensor.from_gl(tex, shape=(3, 4, 3), dtype=np.float32, owns_handle=True)
-            np.testing.assert_allclose(t_tex.numpy(), tex_arr)
-            np.testing.assert_allclose(t_tex[1].numpy(), tex_arr[1])
-            t_tex.release()
-
-            buf_arr = np.arange(16, dtype=np.float32).reshape(4, 4)
-            buf = ctx.buffer(buf_arr)
-            t_buf = DeviceTensor.from_gl(buf, shape=(4, 4), dtype=np.float32, owns_handle=True)
-            np.testing.assert_allclose(t_buf.numpy(), buf_arr)
-            np.testing.assert_allclose(t_buf[1:3].numpy(), buf_arr[1:3])
-            t_buf.release()
-        finally:
-            ctx.release()

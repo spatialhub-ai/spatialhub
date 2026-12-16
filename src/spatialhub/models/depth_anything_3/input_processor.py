@@ -19,7 +19,6 @@ This version removes the square center-crop step for "*crop" methods (same as yo
 In addition, it parallelizes per-image preprocessing using the provided `parallel_execution`.
 """
 
-import os
 import cv2
 from pathlib import Path
 import numpy as np
@@ -141,11 +140,12 @@ class InputProcessor:
         print_progress: bool = False,
         sequential: bool | None = None,
         desc: str | None = "Preprocess",
-    ) -> tuple[np.ndarray, np.ndarray | None, np.ndarray | None]:
-        """
+    ) -> tuple[np.ndarray, np.ndarray | None, np.ndarray | None, list[tuple[int, int]]]:
+        """Preprocess a batch of images and optional camera parameters.
+
         Returns:
-            (tensor, extrinsics_list, intrinsics_list)
-            tensor shape: (1, N, 3, H, W)
+            Tuple of ``(tensor, extrinsics_array, intrinsics_array, orig_sizes)``
+            where ``tensor`` has shape ``(N, 3, H, W)``.
         """
         sequential = self._resolve_sequential(sequential, num_workers)
         exts_list, ixts_list = self._validate_and_pack_meta(image, extrinsics, intrinsics)
@@ -284,7 +284,7 @@ class InputProcessor:
         *,
         process_res: int,
         process_res_method: str,
-    ) -> tuple[np.ndarray, tuple[int, int], np.ndarray | None, np.ndarray | None]:
+    ) -> tuple[np.ndarray, tuple[int, int], tuple[int, int], np.ndarray | None, np.ndarray | None]:
         # Load & remember original size
         img = self._load_image(img)
         orig_h, orig_w = img.shape[:2]
@@ -435,8 +435,4 @@ class InputProcessor:
         upscale = (new_w > w) or (new_h > h)
         interpolation = cv2.INTER_CUBIC if upscale else cv2.INTER_AREA
         return cv2.resize(img, (new_w, new_h), interpolation=interpolation)
-
-
-# Backward compatibility alias
-InputAdapter = InputProcessor
 

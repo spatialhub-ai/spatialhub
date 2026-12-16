@@ -109,6 +109,9 @@ class TestTemplateRenderer:
         poses_tuple_parsed = parse_poses(pose_tuple)
         assert poses_tuple_parsed.shape == (1, 4, 4)
 
+        with pytest.raises(ValueError, match="Unsupported pose_unit"):
+            parse_poses(single_pose, pose_unit="km")
+
     def test_template_renderer_default_intrinsics_and_context_manager(self, sample_box_mesh: "trimesh.Trimesh"):
         try:
             ctx = create_moderngl_context()

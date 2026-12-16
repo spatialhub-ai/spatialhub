@@ -165,7 +165,12 @@ def parse_poses(
         pose_scale = float(pose_unit)
     elif isinstance(pose_unit, str):
         unit_map = {"m": 1.0, "cm": 0.01, "mm": 0.001}
-        pose_scale = unit_map.get(pose_unit.lower().strip(), 1.0)
+        unit_key = pose_unit.lower().strip()
+        if unit_key not in unit_map:
+            raise ValueError(
+                f"Unsupported pose_unit '{pose_unit}'. Supported units are 'm', 'cm', 'mm', or a numeric scale factor."
+            )
+        pose_scale = unit_map[unit_key]
     else:
         pose_scale = 1.0
 
@@ -528,7 +533,6 @@ class TemplateRenderer:
             return {}
 
         saved_files: dict[str, list[Path]] = {}
-        passes_set = {p.lower().strip() for p in passes}
 
         pass_mapping = {
             "rgba": ("rgba", "RGBA", "png"),

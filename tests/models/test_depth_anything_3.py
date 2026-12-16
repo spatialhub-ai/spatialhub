@@ -245,7 +245,7 @@ class TestDepthAnything3Inference:
         with adapter as ctx:
             assert len(ctx.runners) == 1
 
-        mock_runner.clear_binding.assert_called_once()
+        mock_runner.close.assert_called_once()
         assert len(adapter.runners) == 0
 
     @patch("spatialhub.core.runtime.resolve_model_path")

@@ -232,7 +232,7 @@ class EfficientLoFTRAdapter:
     def close(self) -> None:
         """Release underlying runtime inference session and memory resources."""
         if getattr(self, "runner", None) is not None:
-            self.runner.clear_binding()
+            self.runner.close()
             self.runner = None
 
 

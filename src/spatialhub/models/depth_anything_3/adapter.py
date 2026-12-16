@@ -557,6 +557,6 @@ class DepthAnything3Adapter:
         """Release underlying runtime inference runner(s) and memory resources."""
         if getattr(self, "runners", None) is not None:
             for runner in self.runners:
-                runner.clear_binding()
+                runner.close()
             self.runners.clear()
 

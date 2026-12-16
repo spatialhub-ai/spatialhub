@@ -10,7 +10,6 @@ import numpy as np
 import pytest
 
 from spatialhub.models.foundationpose import FoundationPoseAdapter
-from spatialhub.models.foundationpose.adapter import PoseRefinePredictor, ScorePredictor
 from spatialhub.structures import (
     CameraIntrinsics,
     InstanceSegmentation,

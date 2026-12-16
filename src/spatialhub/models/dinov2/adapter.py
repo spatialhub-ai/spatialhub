@@ -2,14 +2,14 @@ from __future__ import annotations
 
 import logging
 from pathlib import Path
-from typing import Any, Sequence
+from typing import Any
 
 import cv2
 import numpy as np
 
 from spatialhub.core.runtime import create_ort_session, resolve_execution_providers, resolve_model_path
 from spatialhub.structures import FeatureEmbedding
-from spatialhub.utils import load_image, normalize_image, pad_to_square, to_color, validate_array
+from spatialhub.utils import load_image, normalize_image, pad_to_square, to_color
 
 logger = logging.getLogger(__name__)
 
@@ -129,7 +129,7 @@ class DINOv2Adapter:
 
     def _preprocess(
         self,
-        images: np.ndarray | str | Path | Sequence[np.ndarray | str | Path],
+        images: np.ndarray | str | Path | list[np.ndarray | str | Path],
     ) -> np.ndarray:
         """Preprocess RGB image(s) into a normalized tensor batch.
 
@@ -193,7 +193,7 @@ class DINOv2Adapter:
 
     def extract_features(
         self,
-        images: np.ndarray | str | Path | Sequence[np.ndarray | str | Path],
+        images: np.ndarray | str | Path | list[np.ndarray | str | Path],
         l2_normalize: bool = False,
     ) -> FeatureEmbedding:
         """Extract global DINOv2 CLS token embeddings.

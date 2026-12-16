@@ -48,14 +48,14 @@ def process_mono_sky_estimation_np(depth: np.ndarray, depth_conf: np.ndarray | N
 
         non_sky_depth = depth[non_sky_mask]
         
-        # Subsample if large (replicates torch.randint)
+        # Subsample if large to bound quantile estimation memory
         if non_sky_depth.size > 100000:
             idx = np.random.choice(non_sky_depth.size, size=100000, replace=False)
             sampled_depth = non_sky_depth[idx]
         else:
             sampled_depth = non_sky_depth
 
-        # Replicates torch.quantile(sampled_depth, 0.99)
+        # Approximate 99th percentile depth of non-sky regions
         non_sky_max = float(np.percentile(sampled_depth, 99))
 
         # Apply sky depth and confidence updates

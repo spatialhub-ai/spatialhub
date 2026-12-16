@@ -73,7 +73,7 @@ class TestEfficientLoFTRInit:
         with adapter as ctx:
             assert ctx.runner is not None
 
-        mock_runner.clear_binding.assert_called_once()
+        mock_runner.close.assert_called_once()
         assert adapter.runner is None
 
 

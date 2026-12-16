@@ -9,7 +9,7 @@ import numpy as np
 
 from spatialhub.core.runtime import create_ort_session, resolve_execution_providers, resolve_model_path
 from spatialhub.structures import InstanceSegmentation
-from spatialhub.utils import load_image, nms_boxes, normalize_image, to_color, validate_array
+from spatialhub.utils import load_image, nms_boxes, normalize_image, to_color
 
 
 logger = logging.getLogger(__name__)

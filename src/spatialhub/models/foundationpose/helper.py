@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import logging
 
-import cv2
 import numpy as np
 
 from spatialhub.utils import sample_icosphere_poses
@@ -372,28 +371,6 @@ def rotvec_to_rotmat_np(rotvec: np.ndarray, epsilon: float = 1e-6) -> np.ndarray
 
     R = np.where(is_angle_small[:, np.newaxis, np.newaxis], R_first_order, R_rodrigues)
     return R.reshape(*batch_shape, 3, 3)
-
-
-def special_gramschmidt_np(rot_6d: np.ndarray) -> np.ndarray:
-    """
-    Orthogonalize 6D rotation representations into 3x3 rotation matrices via Gram-Schmidt process.
-
-    Args:
-        rot_6d: 6D rotation vector array of shape (B, 6).
-
-    Returns:
-        Rotation matrix array of shape (B, 3, 3) in float32.
-    """
-    rot_6d = np.asarray(rot_6d, dtype=np.float32)
-    v1 = rot_6d[:, :3]
-    v2 = rot_6d[:, 3:]
-
-    u1 = v1 / np.linalg.norm(v1, axis=-1, keepdims=True)
-    u2 = v2 - np.sum(u1 * v2, axis=-1, keepdims=True) * u1
-    u2 = u2 / np.linalg.norm(u2, axis=-1, keepdims=True)
-    u3 = np.cross(u1, u2)
-
-    return np.stack([u1, u2, u3], axis=-1)
 
 
 

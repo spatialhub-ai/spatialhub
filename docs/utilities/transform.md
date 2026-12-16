@@ -48,7 +48,7 @@ t_b_a[:3, 3] = [0.1, 0.2, 0.5]
 t_a_b = invert_transform(t_b_a)
 
 identity_check = t_b_a @ t_a_b
-print("Transformation inverse computed correctly:", np.allclose(identity_check, np.eye(4)))
+print("Inverse check:", np.allclose(identity_check, np.eye(4)))
 ```
 
 ---
@@ -108,21 +108,9 @@ def extents_to_corners(
 
 #### Corner Vertex Topology
 
-Canonical 8-corner vertices where $x = dx/2$, $y = dy/2$, and $z = dz/2$:
+Canonical 8-corner vertices where $x = dx/2$, $y = dy/2$, and $z = dz/2$ (`0..3` trace the $-z$ face, `4..7` trace the parallel $+z$ face in matching cyclic order):
 
-```text
-         4 [-x, -y, +z] ------------------- 5 [+x, -y, +z]
-             /|                                /|
-            / |                               / |
-           /  |                              /  |
- 0 [-x, -y, -z] ------------------- 1 [+x, -y, -z]
-        |     |                           |     |
-        | 7 [-x, +y, +z] -----------------|--- 6 [+x, +y, +z]
-        |    /                            |    /
-        |   /                             |   /
-        |  /                              |  /
- 3 [-x, +y, -z] ------------------- 2 [+x, +y, -z]
-```
+![Canonical 3D bounding box corner ordering](../assets/bbox_corners_convention.svg)
 
 #### Inputs
 

@@ -26,7 +26,13 @@ Contiguous C-ordered vertex, face, normal, UV, and texture buffers formatted for
 
 ```python
 import numpy as np
-from spatialhub.utils import CADModel, prepare_cad_model, load_mesh, scale_mesh, center_mesh
+from spatialhub.utils import (
+    CADModel,
+    center_mesh,
+    load_mesh,
+    prepare_cad_model,
+    scale_mesh,
+)
 
 # load, scale to meters, and center mesh
 mesh = load_mesh("assets/sample_object.obj")

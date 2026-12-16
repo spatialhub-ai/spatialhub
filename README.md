@@ -12,15 +12,18 @@
 
 ## Architecture
 
-SpatialHub decouples deep vision model execution from geometric estimation and 3D rendering through standardized NumPy spatial data contracts:
+SpatialHub pairs GPU-resident `core` ONNX runtime primitives with standardized NumPy spatial contracts and hardware OpenGL rendering:
 
 ![SpatialHub Architecture](https://raw.githubusercontent.com/spatialhub-ai/spatialhub/main/docs/assets/arch_concept4_dataflow.svg)
 
-* **Input Ingestion**: Ingests raw RGB images, sequential video frames, pinhole camera intrinsics ($K \in \mathbb{R}^{3 \times 3}$), metric depth maps, and 3D CAD meshes (`.ply`, `.obj`, `.stl`).
-* **Zero-PyTorch Inference**: Self-contained ONNX Runtime execution (`CUDAExecutionProvider`, `TensorrtExecutionProvider`, `CPUExecutionProvider`). Pretrained ONNX graphs are automatically resolved and cached from Hugging Face Hub on first run.
-* **Standardized Data Contracts**: Validated dataclasses in `spatialhub.structures` enforce pure NumPy containers, automatic leading batch promotion $(N, \dots)$, synchronized multi-field slicing, and the OpenCV camera coordinate standard ($+X$ right, $+Y$ down, $+Z$ forward).
-* **Geometric & Rendering Utilities**: Headless ModernGL rasterization (batched CAD template rendering, multi-buffer generation, fullscreen shaders) alongside functional utilities for camera projections, $\mathrm{SE}(3)$ transformation algebra, and 3D overlays.
-* **Downstream Tasks**: Compose custom multi-stage pipelines for 6D object pose tracking, zero-shot CAD detection, dense 3D point cloud reconstruction, and two-view epipolar geometry.
+* **Input Ingestion**: Ingests raw RGB images, sequential video frames, pinhole camera intrinsics ($K \in \mathbb{R}^{3 \times 3}$), depth maps, and 3D CAD meshes (`.ply`, `.obj`, `.stl`).
+* **Zero-PyTorch Inference**: Self-contained ONNX Runtime execution (`CUDAExecutionProvider`, `TensorrtExecutionProvider`, `CPUExecutionProvider`). Pretrained ONNX graphs are resolved locally or cached from Hugging Face Hub on first run.
+* **Core GPU Runtime**: `DeviceTensor`, `IOBindingRunner`, `TensorPool`, `ImagePreprocessor`, `RoiBatcher`, `Transform2D`, and `DepthUnprojector` keep multi-stage ONNX pipelines in GPU VRAM without PyTorch.
+* **Standardized Data Contracts**: Validated dataclasses in `spatialhub.structures` accept both NumPy arrays and GPU `DeviceTensor`s (with `.cpu()` materialization), automatic leading batch promotion $(N, \dots)$, synchronized slicing, and the OpenCV camera coordinate standard ($+X$ right, $+Y$ down, $+Z$ forward).
+* **Geometry, Rendering & Interop**: Offscreen ModernGL rasterization and shaders alongside interactive `glfw` visualization, optional `CudaGLBuffer` / `CudaGLTexture` interop, $\mathrm{SE}(3)$ transformation algebra, and 3D overlays.
+* **Downstream Pipelines**: Compose custom multi-stage pipelines for real-time point-cloud streaming, 6D object pose tracking, zero-shot CAD detection, and dense 3D reconstruction.
+
+> **Maintenance Tier:** `spatialhub.core`, `spatialhub.structures`, `spatialhub.utils`, `spatialhub.utils.moderngl`, and `core`-based pipelines (`monocular_pointcloud_stream.py`) are actively maintained and kept in sync. Model adapters (`spatialhub.models`), `tools/export/`, and `tools/benchmark/` are reference implementations updated on demand and may lag recent `core` changes.
 
 ---
 
@@ -84,7 +87,12 @@ uv sync --extra gpu --extra render
 ```python
 import numpy as np
 from spatialhub import DepthAnything3
-from spatialhub.utils import load_image, unproject_depth_map, save_image, visualize_depth
+from spatialhub.utils import (
+    load_image,
+    save_image,
+    unproject_depth_map,
+    visualize_depth,
+)
 
 # Load RGB image and pinhole camera intrinsics matrix (3x3)
 image = load_image("examples/assets/room_image.jpg")
@@ -246,6 +254,7 @@ Multi-stage perception workflows composing model adapters, standardized structur
 | **CAD Object Pose Tracking** | Category-agnostic 6D rigid object pose registration and continuous video tracking. | [Guide](https://spatialhub-ai.github.io/spatialhub/pipelines/cad_pose_tracking/) • [Script](pipelines/cad_pose_tracking.py) |
 | **RGB-D Scene Fusion** | Two-view camera pose estimation via 3D-to-2D PnP RANSAC and dense point cloud fusion. | [Guide](https://spatialhub-ai.github.io/spatialhub/pipelines/rgbd_fusion/) • [Script](pipelines/rgbd_fusion.py) |
 | **Monocular Scene Fusion** | Two-view pose estimation via 5-point Essential RANSAC, metric depth estimation, and scale alignment. | [Guide](https://spatialhub-ai.github.io/spatialhub/pipelines/monocular_fusion/) • [Script](pipelines/monocular_fusion.py) |
+| **Monocular Point Cloud Stream** | Live depth-to-point-cloud streaming using `spatialhub.core`, GPU unprojection, and CUDA-OpenGL interop. | [Guide](https://spatialhub-ai.github.io/spatialhub/pipelines/monocular_pointcloud_stream/) • [Script](pipelines/monocular_pointcloud_stream.py) |
 
 ```bash
 # Model-based 6D CAD object pose tracking across continuous video streams
@@ -254,8 +263,11 @@ uv run python pipelines/cad_pose_tracking.py
 # Two-view RGB-D camera pose estimation and dense 3D scene reconstruction
 uv run python pipelines/rgbd_fusion.py
 
-# Two-view monocular camera pose estimation, metric scale recovery, and 3D reconstruction
+# Two-view monocular pose, metric scale recovery, and 3D reconstruction
 uv run python pipelines/monocular_fusion.py
+
+# Live monocular depth-to-OpenGL point cloud stream
+uv run python pipelines/monocular_pointcloud_stream.py
 ```
 
 ---

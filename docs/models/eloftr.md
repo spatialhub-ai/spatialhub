@@ -126,7 +126,7 @@ $$
 W_{\text{pad}} = \max(W_a, W_b), \qquad H_{\text{pad}} = \max(H_a, H_b)
 $$
 
-Padding to identical dimensions allows packing both images into a unified batched tensor $(2, 1, H_{\text{pad}}, W_{\text{pad}})$ for parallel GPU execution while preserving their native geometric scales.
+Padding both images to identical spatial dimensions preserves their native geometric scales without resizing distortion before feeding `img0` and `img1` as separate `(1, 1, H_pad, W_pad)` GPU tensors to the matcher.
 
 ### Hierarchical Coarse-to-Fine Matching
 

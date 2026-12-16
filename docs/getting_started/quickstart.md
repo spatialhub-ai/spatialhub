@@ -149,8 +149,9 @@ Output:
 Total detected instances: 50
 Top instance masks shape: (12, 1024, 1024)
 Top instance boxes shape: (12, 4)
-Top instance scores:      [0.9118806  0.8701272  0.86241454 0.85187453 0.8433275  0.8344767
- 0.82899237 0.8113675  0.7925509  0.7879998  0.7801984  0.7556777 ]
+Top instance scores:      [0.9118806  0.8701272  0.86241454 0.85187453
+ 0.8433275  0.8344767  0.82899237 0.8113675  0.7925509  0.7879998
+ 0.7801984  0.7556777 ]
 Segmentation overlay saved to: examples/output/segmentation.jpg
 ```
 

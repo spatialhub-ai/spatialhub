@@ -1,0 +1,61 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 740 340" width="740" height="340" font-family="Inter, Segoe UI, system-ui, sans-serif">
+  <defs>
+    <marker id="axis-arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#94a3b8"/>
+    </marker>
+  </defs>
+
+  <rect width="740" height="340" rx="12" fill="#0f172a" stroke="#1e293b" stroke-width="1.5"/>
+
+  <text x="28" y="34" fill="#f8fafc" font-size="14" font-weight="700">CANONICAL 3D BOUNDING BOX CORNER ORDER (extents_to_corners)</text>
+  <text x="28" y="54" fill="#94a3b8" font-size="11.5">x = dx / 2, y = dy / 2, z = dz / 2 centered at origin (0, 0, 0)</text>
+
+  <!-- Back face (+z): 4, 5, 6, 7 -->
+  <line x1="295" y1="90" x2="505" y2="90" stroke="#64748b" stroke-width="1.8"/>
+  <line x1="505" y1="90" x2="505" y2="230" stroke="#64748b" stroke-width="1.8"/>
+  <line x1="295" y1="230" x2="505" y2="230" stroke="#475569" stroke-width="1.6" stroke-dasharray="5 4"/>
+  <line x1="295" y1="90" x2="295" y2="230" stroke="#475569" stroke-width="1.6" stroke-dasharray="5 4"/>
+
+  <!-- Depth connectors (-z to +z) -->
+  <line x1="225" y1="135" x2="295" y2="90" stroke="#38bdf8" stroke-width="1.8"/>
+  <line x1="435" y1="135" x2="505" y2="90" stroke="#38bdf8" stroke-width="1.8"/>
+  <line x1="435" y1="275" x2="505" y2="230" stroke="#38bdf8" stroke-width="1.8"/>
+  <line x1="225" y1="275" x2="295" y2="230" stroke="#475569" stroke-width="1.6" stroke-dasharray="5 4"/>
+
+  <!-- Front face (-z): 0, 1, 2, 3 -->
+  <rect x="225" y="135" width="210" height="140" fill="#38bdf8" fill-opacity="0.06" stroke="#38bdf8" stroke-width="2.2"/>
+
+  <!-- Back vertices -->
+  <circle cx="295" cy="90" r="5" fill="#94a3b8"/>
+  <text x="285" y="80" fill="#cbd5e1" font-size="11.5" font-weight="600" text-anchor="end">4 [-x, -y, +z]</text>
+
+  <circle cx="505" cy="90" r="5" fill="#94a3b8"/>
+  <text x="517" y="94" fill="#cbd5e1" font-size="11.5" font-weight="600">5 [+x, -y, +z]</text>
+
+  <circle cx="505" cy="230" r="5" fill="#94a3b8"/>
+  <text x="517" y="234" fill="#cbd5e1" font-size="11.5" font-weight="600">6 [+x, +y, +z]</text>
+
+  <circle cx="295" cy="230" r="5" fill="#64748b"/>
+  <text x="307" y="222" fill="#94a3b8" font-size="11" font-weight="600">7 [-x, +y, +z]</text>
+
+  <!-- Front vertices -->
+  <circle cx="225" cy="135" r="5.5" fill="#38bdf8"/>
+  <text x="213" y="139" fill="#e0f2fe" font-size="11.5" font-weight="700" text-anchor="end">0 [-x, -y, -z]</text>
+
+  <circle cx="435" cy="135" r="5.5" fill="#38bdf8"/>
+  <text x="424" y="125" fill="#e0f2fe" font-size="11.5" font-weight="700" text-anchor="end">1 [+x, -y, -z]</text>
+
+  <circle cx="435" cy="275" r="5.5" fill="#38bdf8"/>
+  <text x="447" y="286" fill="#e0f2fe" font-size="11.5" font-weight="700">2 [+x, +y, -z]</text>
+
+  <circle cx="225" cy="275" r="5.5" fill="#38bdf8"/>
+  <text x="213" y="280" fill="#e0f2fe" font-size="11.5" font-weight="700" text-anchor="end">3 [-x, +y, -z]</text>
+
+  <!-- Axis triad -->
+  <line x1="60" y1="275" x2="105" y2="275" stroke="#94a3b8" stroke-width="1.6" marker-end="url(#axis-arr)"/>
+  <text x="112" y="279" fill="#94a3b8" font-size="11" font-weight="600">+X</text>
+  <line x1="60" y1="275" x2="60" y2="315" stroke="#94a3b8" stroke-width="1.6" marker-end="url(#axis-arr)"/>
+  <text x="68" y="318" fill="#94a3b8" font-size="11" font-weight="600">+Y</text>
+  <line x1="60" y1="275" x2="92" y2="254" stroke="#94a3b8" stroke-width="1.6" marker-end="url(#axis-arr)"/>
+  <text x="98" y="253" fill="#94a3b8" font-size="11" font-weight="600">+Z</text>
+</svg>

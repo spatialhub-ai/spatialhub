@@ -10,8 +10,8 @@ The `FastSAMAdapter` supports 2 YOLOv8-Seg model variants via `model_variant`:
 
 | Model Variant (`model_variant`) | Resolution | Architecture & Target Use Case |
 | :--- | :--- | :--- |
-| `"s"` (Default) | $640 \times 640$ | Small YOLOv8-Seg backbone (high-throughput, edge processing, real-time robotics). |
-| `"x"` | $640 \times 640$ | Extra Large YOLOv8-Seg backbone (maximum proposal precision & dense mask detail). |
+| `"s"` | $640 \times 640$ | Small YOLOv8-Seg backbone (high-throughput, edge processing, real-time robotics). |
+| `"x"` (Default) | $640 \times 640$ | Extra Large YOLOv8-Seg backbone (maximum proposal precision & dense mask detail). |
 
 ---
 
@@ -71,8 +71,8 @@ The `generate_masks` method returns an [`InstanceSegmentation`](../structures/pe
 | `boxes` | `(N, 4)` | `np.float32` | Bounding boxes in `[x1, y1, x2, y2]` native pixel space. |
 | `masks` | `(N, H, W)` | `bool` | Binary proposal masks at native image resolution $(H, W)$. |
 | `scores` | `(N,)` | `np.float32` | Confidence scores for each proposal mask in $[0, 1]$. |
-| `ids` | `(N,)` | `np.int32` | Zero-indexed proposal identifiers. |
-| `names` | `list[str]` | `list[str]` | Generic class labels (`["object", ...]`). |
+| `ids` | `None` | `None` | Always `None` (class-agnostic proposals). |
+| `names` | `None` | `None` | Always `None` (class-agnostic proposals). |
 
 ---
 
@@ -99,7 +99,10 @@ Visualization is saved to `examples/output/fastsam_masks.png`.
     ```python
     from spatialhub import FastSAM
 
-    with FastSAM(model_variant="s", providers=["CUDAExecutionProvider"]) as segmentor:
+    with FastSAM(
+        model_variant="s",
+        providers=["CUDAExecutionProvider"],
+    ) as segmentor:
         results = segmentor.generate_masks(
             image="indoor_scene.jpg",
             conf_threshold=0.25,
@@ -117,8 +120,11 @@ Visualization is saved to `examples/output/fastsam_masks.png`.
     ```python
     from spatialhub import FastSAM
 
-    with FastSAM(model_variant="x", providers=["CUDAExecutionProvider"]) as segmentor:
-        # Increase max_det for crowded environments (e.g. aerial or microscopic data)
+    with FastSAM(
+        model_variant="x",
+        providers=["CUDAExecutionProvider"],
+    ) as segmentor:
+        # Increase max_det for crowded scenes (aerial, microscopic, etc.)
         results = segmentor.generate_masks(
             image="cluttered_scene.jpg",
             conf_threshold=0.15,
@@ -147,7 +153,7 @@ $$
 
 Isotropic scaling prevents geometric distortion. Non-uniform (anisotropic) stretching alters object aspect ratios, deforming circular objects into ellipses and degrading anchor-free box coordinate regression.
 
-To construct the square $S_{\text{img}} \times S_{\text{img}}$ tensor, symmetric constant zero padding is appended to the borders:
+To construct the square $S_{\text{img}} \times S_{\text{img}}$ tensor, symmetric constant gray padding (`114`) is appended to the borders:
 
 $$
 \text{pad}_{\text{top}} = \left\lfloor \frac{S_{\text{img}} - H_{\text{scaled}}}{2} \right\rfloor, \qquad \text{pad}_{\text{bottom}} = S_{\text{img}} - H_{\text{scaled}} - \text{pad}_{\text{top}}
@@ -422,28 +428,21 @@ Latency, throughput, and memory footprint measured across $10$ unmeasured warmup
 
 === "Export ONNX"
     ```bash
-    # Export a specific variant
+    # Export dynamic-shape FP32 ONNX (default)
     uv run tools/export/export_fastsam.py \
         --variant s \
         --output-folder onnx_weight \
         --imgsz 640 \
-        --opset 17 \
-        --dynamic
+        --opset 17
 
-    # Export all variants
+    # Export static-shape FP16 ONNX for GPU pipelines
     uv run tools/export/export_fastsam.py \
-        --variant all \
-        --output-folder onnx_weight
+        --variant s \
+        --output-folder onnx_weight/static_fp16 \
+        --static --fp16
     ```
 
-    | Parameter | Type | Default | Description |
-    | :--- | :--- | :--- | :--- |
-    | `--variant` | `str` | `"x"` | Model variant to export (`s`, `x`, or `all`). |
-    | `--checkpoint` | `str` | `None` | Path to checkpoint file (`.pt`) (downloaded if omitted). |
-    | `--output-folder` | `str` | `"onnx_weight"` | Destination directory for exported `.onnx` model files. |
-    | `--imgsz` | `int` | `640` | Input image spatial dimension. |
-    | `--opset` | `int` | `17` | ONNX Operator Set version. |
-    | `--dynamic` | `bool` | `True` | Export with dynamic axes for batch dimension. |
+    Run `uv run tools/export/export_fastsam.py --help` for all options (`--variant`, `--static`, `--fp16`, `--keep-io-types`).
 
 === "Parity Check"
     ```bash

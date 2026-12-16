@@ -94,7 +94,10 @@ Visualization is saved to `examples/output/dinov2_similarity.png`.
     ```python
     from spatialhub import DINOv2
 
-    with DINOv2(model_variant="vitl14", providers=["CUDAExecutionProvider"]) as extractor:
+    with DINOv2(
+        model_variant="vitl14",
+        providers=["CUDAExecutionProvider"],
+    ) as extractor:
         result = extractor.extract_features(images="sample.jpg", l2_normalize=True)
         print("Feature shape:", result.features.shape)  # (1, 1024)
         print("L2 normalized:", result.l2_normalized)   # True
@@ -108,7 +111,10 @@ Visualization is saved to `examples/output/dinov2_similarity.png`.
 
     images = ["query.jpg", "database_01.jpg", "database_02.jpg"]
 
-    with DINOv2(model_variant="vitl14", providers=["CUDAExecutionProvider"]) as extractor:
+    with DINOv2(
+        model_variant="vitl14",
+        providers=["CUDAExecutionProvider"],
+    ) as extractor:
         result = extractor.extract_features(images=images, l2_normalize=True)
 
         # Compute cosine similarity between query (idx 0) and database items
@@ -117,7 +123,8 @@ Visualization is saved to `examples/output/dinov2_similarity.png`.
         similarities = (query_feat @ db_feats.T)[0]
 
         best_match_idx = int(np.argmax(similarities))
-        print(f"Top match: {images[best_match_idx + 1]} (score: {similarities[best_match_idx]:.4f})")
+        score = similarities[best_match_idx]
+        print(f"Top match: {images[best_match_idx + 1]} (score: {score:.4f})")
     ```
 
 ---
@@ -461,14 +468,7 @@ Latency, throughput, and memory footprint measured across $10$ unmeasured warmup
         --output-folder onnx_weight
     ```
 
-    | Parameter | Type | Default | Description |
-    | :--- | :--- | :--- | :--- |
-    | `--variant` | `str` | `"vitl14"` | Model variant to export (`vits14`, `vitb14`, `vitl14`, `vitg14`, or `all`). |
-    | `--output-folder` | `str` | `"onnx_weight"` | Destination directory for exported `.onnx` models. |
-    | `--width` | `int` | `224` | Input image width in pixels (must be a multiple of 14). |
-    | `--height` | `int` | `224` | Input image height in pixels (must be a multiple of 14). |
-    | `--image-size` | `int` | `None` | Convenience parameter to set square dimensions (`width = height = image_size`). |
-    | `--opset` | `int` | `17` | ONNX Operator Set version. |
+    Run `uv run tools/export/export_dinov2.py --help` for resolution, `--batch-size`, `--static`, `--fp16`, and `--keep-io-types` options.
 
 === "Parity Check"
     ```bash
@@ -478,13 +478,7 @@ Latency, throughput, and memory footprint measured across $10$ unmeasured warmup
         --output-file .profile/parity_dinov2.md
     ```
 
-    | Parameter | Type | Default | Description |
-    | :--- | :--- | :--- | :--- |
-    | `--variant` | `str` | `"all"` | Model variant to evaluate (`vits14`, `vitb14`, `vitl14`, `vitg14`, or `all`). |
-    | `--data-dir` | `str` | `".cache/images"` | Directory containing benchmark image files. |
-    | `--model-dir` | `str` | `None` | Optional directory containing local `.onnx` weight files. |
-    | `--max-images` | `int` | `20` | Maximum number of images to evaluate. |
-    | `--output-file` | `str` | `None` | Optional path to output markdown report file. |
+    Run `uv run tools/benchmark/parity_dinov2.py --help` for full CLI flags.
 
 === "Performance Profile"
     ```bash
@@ -497,14 +491,6 @@ Latency, throughput, and memory footprint measured across $10$ unmeasured warmup
         --output-file .profile/profile_dinov2.md
     ```
 
-    | Parameter | Type | Default | Description |
-    | :--- | :--- | :--- | :--- |
-    | `--variant` | `str` | `"all"` | Model variant to profile (`vits14`, `vitb14`, `vitl14`, `vitg14`, or `all`). |
-    | `--provider` | `str` | `"all"` | Target execution provider filter (`cuda`, `cpu`, or `all`). |
-    | `--data-dir` | `str` | `".cache/images"` | Directory containing sample image for profiling. |
-    | `--model-dir` | `str` | `None` | Optional directory containing local `.onnx` weight files. |
-    | `--warmup` | `int` | `10` | Number of unmeasured warmup iterations. |
-    | `--iters` | `int` | `50` | Number of timed measurement iterations. |
-    | `--output-file` | `str` | `None` | Optional path to save markdown benchmark report. |
+    Run `uv run tools/benchmark/profile_dinov2.py --help` for `--model-dir` and timing flags.
 
 ---

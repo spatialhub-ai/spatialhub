@@ -61,7 +61,9 @@ engine = FoundationPose(
 Estimates initial 6D object pose from an RGB-D observation and 2D object segmentation mask.
 
 ```python
-result = engine.register(rgb="frame.png", depth="depth.png", mask="mask.png", depth_unit="mm")
+result = engine.register(
+    rgb="frame.png", depth="depth.png", mask="mask.png", depth_unit="mm"
+)
 ```
 
 #### Parameters
@@ -84,7 +86,7 @@ The `register` method returns an [`ObjectPose6D`](../structures/poses_and_camera
 | :--- | :--- | :--- | :--- |
 | `pose` | `(N, 4, 4)` | `np.float32` | Rigid homogeneous transformation matrices $[R \mid t] \in \mathrm{SE}(3)$ from object coordinates to camera coordinates. |
 | `scores` | `(N,)` | `np.float32` | Confidence scores representing the geometric depth inlier ratio in range $[0.0, 1.0]$. |
-| `ids` | `(N,)` | `np.int32` | Zero-indexed object instance identifiers. |
+| `ids` | `None` | `None` | Always `None` unless assigned downstream. |
 | `names` | `list[str]` | `list[str]` | Target semantic object name labels (`[model_name]`). |
 
 ---
@@ -94,7 +96,9 @@ The `register` method returns an [`ObjectPose6D`](../structures/poses_and_camera
 Tracks 6D object pose sequentially from the previous frame's estimated pose.
 
 ```python
-tracked_pose = engine.track(rgb="next_frame.png", depth="next_depth.png", depth_unit="mm")
+tracked_pose = engine.track(
+    rgb="next_frame.png", depth="next_depth.png", depth_unit="mm"
+)
 ```
 
 #### Parameters
@@ -153,7 +157,7 @@ Annotated 6D pose video is saved to `examples/output/foundationpose_tracking.mp4
         ├── depth/
         ├── masks/
         └── mesh/
-            └── textured_mesh.obj
+            └── textured_simple.obj
     ```
 
 ??? example "Single-Frame Object Registration"
@@ -170,7 +174,7 @@ Annotated 6D pose video is saved to `examples/output/foundationpose_tracking.mp4
 
     with FoundationPose(
         intrinsics=K,
-        model="examples/assets/mustard0/mesh/textured_mesh.obj",
+        model="examples/assets/mustard0/mesh/textured_simple.obj",
         model_unit=1.0,
         model_name="mustard",
         providers=["CUDAExecutionProvider", "CPUExecutionProvider"],
@@ -200,7 +204,7 @@ Annotated 6D pose video is saved to `examples/output/foundationpose_tracking.mp4
 
     with FoundationPose(
         intrinsics=K,
-        model="examples/assets/mustard0/mesh/textured_mesh.obj",
+        model="examples/assets/mustard0/mesh/textured_simple.obj",
         model_unit=1.0,
         providers=["CUDAExecutionProvider", "CPUExecutionProvider"],
     ) as engine:
@@ -221,7 +225,7 @@ Annotated 6D pose video is saved to `examples/output/foundationpose_tracking.mp4
                 depth_unit="mm",
                 iteration=2,
             )
-            print(f"Frame {frame_idx:04d} Translation:", tracked_pose.pose[0, :3, 3])
+            print(f"Frame {frame_idx:04d} t:", tracked_pose.pose[0, :3, 3])
     ```
 
 ---
@@ -254,7 +258,7 @@ $$
 
 where the mask centroid is $\bar{u} = \frac{1}{|M|} \sum_{(u, v) \in M} u$ and $\bar{v} = \frac{1}{|M|} \sum_{(u, v) \in M} v$.
 
-To sample rotational space uniformly, a rotation lattice $\{ R_m \}_{m=1}^M \subset \mathrm{SO}(3)$ is generated over an icosphere tessellation (default: $M = 42$ viewpoints, or deduplicated orientations if `symmetry_tfs` is provided). Combining $t_{\text{guess}}$ with each rotation candidate produces the initial hypothesis set:
+To sample rotational space uniformly, a rotation lattice $\{ R_m \}_{m=1}^M \subset \mathrm{SO}(3)$ is generated over an icosphere tessellation (`make_rotation_grid` defaults to `min_n_views=40`, which selects subdivision level 1 for $M = 42$ viewpoints, or deduplicated orientations if `symmetry_tfs` is provided). Combining $t_{\text{guess}}$ with each rotation candidate produces the initial hypothesis set:
 
 $$
 T_m^{(0)} = \begin{bmatrix} R_m & t_{\text{guess}} \\ \mathbf{0}^T & 1 \end{bmatrix} \in \mathrm{SE}(3), \qquad \forall m \in \{1, \dots, M\}
@@ -415,47 +419,30 @@ SpatialHub validates numerical parity between upstream PyTorch checkpoints and e
 === "Export ONNX"
     ```bash
     uv run tools/export/export_foundationpose.py \
-        --weights-dir ./upstream/foundationpose/weights \
+        --variant all \
         --output-folder onnx_weight \
         --opset 18
     ```
 
-    | Argument | Type | Default | Description |
-    | :--- | :--- | :--- | :--- |
-    | `--weights-dir` | `str` | `"./weights"` | Directory containing PyTorch model checkpoint folders. |
-    | `--refine-run-name` | `str` | `"2023-10-28-18-33-37"` | Subfolder name for RefineNet checkpoint. |
-    | `--score-run-name` | `str` | `"2024-01-11-20-02-45"` | Subfolder name for ScoreNet checkpoint. |
-    | `--output-folder` | `str` | `"onnx_weight"` | Destination directory for exported `refine_net.onnx` and `score_net.onnx`. |
-    | `--opset` | `int` | `18` | ONNX Operator Set version. |
+    Run `uv run tools/export/export_foundationpose.py --help` for checkpoint and output options.
 
 === "Parity Check"
     ```bash
     uv run tools/benchmark/parity_foundationpose.py \
-        --onnx-dir onnx_weight \
-        --data-dir examples/assets \
-        --device cuda
+        --dataset all \
+        --model-dir onnx_weight \
+        --output-file .profile/parity_fp.md
     ```
 
-    | Argument | Type | Default | Description |
-    | :--- | :--- | :--- | :--- |
-    | `--onnx-dir` | `str` | `"onnx_weight"` | Directory containing exported `refine_net.onnx` and `score_net.onnx`. |
-    | `--data-dir` | `str` | `"examples/assets"` | Directory containing reference evaluation sequences (`mustard0`, `kinect_driller_seq`). |
-    | `--device` | `str` | `"cuda"` | Hardware device for parity evaluation (`"cuda"`, `"cpu"`). |
-    | `--dataset` | `str` | `"all"` | Target dataset sequence (`"mustard0"`, `"kinect_driller_seq"`, `"all"`). |
+    Run `uv run tools/benchmark/parity_foundationpose.py --help` for dataset and frame-limit options.
 
 === "Performance Profile"
     ```bash
     uv run tools/benchmark/profile_foundationpose.py \
-        --onnx-dir onnx_weight \
-        --data-dir examples/assets \
-        --device CUDA \
-        --num-iters 20
+        --model-dir onnx_weight \
+        --provider all \
+        --iters 20 \
+        --output-file .profile/profile_fp.md
     ```
 
-    | Argument | Type | Default | Description |
-    | :--- | :--- | :--- | :--- |
-    | `--onnx-dir` | `str` | `"onnx_weight"` | Directory containing exported ONNX models. |
-    | `--data-dir` | `str` | `"examples/assets"` | Path to input demo dataset. |
-    | `--device` | `str` | `"CUDA"` | Execution provider device target (`"CUDA"`, `"CPU"`). |
-    | `--num-warmup` | `int` | `5` | Number of unmeasured execution cycles prior to timing. |
-    | `--num-iters` | `int` | `20` | Number of measured iterations for latency percentiles. |
+    Run `uv run tools/benchmark/profile_foundationpose.py --help` for provider, iteration, and logging options.

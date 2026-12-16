@@ -2,6 +2,9 @@
 
 The `spatialhub.structures` module provides standardized dataclasses for camera calibration parameters and 3D rigid transformations in $\mathrm{SE}(3)$. All spatial vectors and coordinate axes follow the OpenCV camera frame ($+X$ right, $+Y$ down, $+Z$ forward along the optical axis).
 
+!!! note "GPU Backing & `.cpu()` Materialization"
+    All array fields accept `np.ndarray | DeviceTensor`. Passing a `DeviceTensor` validates dimensions and performs leading-batch slicing without downloading VRAM to host RAM; call `.cpu()` when converting to NumPy arrays for `spatialhub.utils`.
+
 ## `CameraIntrinsics`
 
 Represents camera intrinsic calibration matrices mapping 3D camera-frame coordinates to 2D homogeneous pixel coordinates.
@@ -10,7 +13,7 @@ Represents camera intrinsic calibration matrices mapping 3D camera-frame coordin
 
 | Attribute | Type | Shape | Dtype | Description |
 | :--- | :--- | :--- | :--- | :--- |
-| `matrix` | `np.ndarray` | `(N, 3, 3)` | `float32` | Intrinsic pinhole camera calibration matrices $K$. |
+| `matrix` | `np.ndarray | DeviceTensor` | `(N, 3, 3)` | `float32` | Intrinsic pinhole camera calibration matrices $K$. |
 
 ### Behavior
 
@@ -47,7 +50,7 @@ $$
 
 | Attribute | Type | Shape | Dtype | Description |
 | :--- | :--- | :--- | :--- | :--- |
-| `matrix` | `np.ndarray` | `(N, 4, 4)` | `float32` | Homogeneous transformation matrices in $\mathrm{SE}(3)$. |
+| `matrix` | `np.ndarray | DeviceTensor` | `(N, 4, 4)` | `float32` | Homogeneous transformation matrices in $\mathrm{SE}(3)$. |
 
 ### Behavior
 
@@ -78,7 +81,7 @@ Subclass of `RigidTransform3D` representing camera extrinsic poses in $\mathrm{S
 
 | Attribute | Type | Shape | Dtype | Description |
 | :--- | :--- | :--- | :--- | :--- |
-| `matrix` | `np.ndarray` | `(N, 4, 4)` | `float32` | Homogeneous camera-to-world or world-to-camera matrices. |
+| `matrix` | `np.ndarray | DeviceTensor` | `(N, 4, 4)` | `float32` | Homogeneous camera-to-world or world-to-camera matrices. |
 
 ### Example
 
@@ -107,9 +110,9 @@ $$
 
 | Attribute | Type | Shape | Dtype | Description |
 | :--- | :--- | :--- | :--- | :--- |
-| `pose` | `np.ndarray` | `(N, 4, 4)` | `float32` | Rigid transformation matrices in $\mathrm{SE}(3)$. |
-| `scores` | `np.ndarray | None` | `(N,)` | `float32` | Optional pose estimation confidence scores. |
-| `ids` | `np.ndarray | None` | `(N,)` | `int64` | Optional object or class identifier indices. |
+| `pose` | `np.ndarray | DeviceTensor` | `(N, 4, 4)` | `float32` | Rigid transformation matrices in $\mathrm{SE}(3)$. |
+| `scores` | `np.ndarray | DeviceTensor | None` | `(N,)` | `float32` | Optional pose estimation confidence scores. |
+| `ids` | `np.ndarray | DeviceTensor | None` | `(N,)` | `int64` | Optional object or class identifier indices. |
 | `names` | `list[str] | None` | length $N$ | `str` | Optional CAD model or category names. |
 
 ### Behavior

@@ -79,8 +79,8 @@ The `generate_masks` method returns an [`InstanceSegmentation`](../structures/pe
 | `boxes` | `(N, 4)` | `np.float32` | Bounding boxes in `[x1, y1, x2, y2]` native pixel space. |
 | `masks` | `(N, H, W)` | `bool` | Binary proposal masks at native image resolution $(H, W)$. |
 | `scores` | `(N,)` | `np.float32` | Predicted IoU confidence scores in $[0, 1]$. |
-| `ids` | `(N,)` | `np.int32` | Zero-indexed proposal identifiers. |
-| `names` | `list[str]` | `list[str]` | Generic class labels (`["object", ...]`). |
+| `ids` | `None` | `None` | Always `None` (class-agnostic proposals). |
+| `names` | `None` | `None` | Always `None` (class-agnostic proposals). |
 
 ---
 
@@ -107,7 +107,10 @@ Visualization is saved to `examples/output/sam_masks.png`.
     ```python
     from spatialhub import SAM
 
-    with SAM(model_variant="vit_b", providers=["CUDAExecutionProvider"]) as segmentor:
+    with SAM(
+        model_variant="vit_b",
+        providers=["CUDAExecutionProvider"],
+    ) as segmentor:
         results = segmentor.generate_masks(
             image="indoor_scene.jpg",
             pred_iou_thresh=0.88,
@@ -166,7 +169,7 @@ $$
 
 Isotropic scaling ensures uniform spatial sampling. Anisotropic stretching would warp physical geometries, causing isotropic prompt grids to sample space non-uniformly and distorting mask boundaries.
 
-The rescaled image is normalized per-channel using ImageNet mean $\mu = [123.675, 116.28, 103.53]$ and standard deviation $\sigma = [58.395, 57.12, 57.375]$. Bottom-right constant zero padding aligns the tensor to $(1, 3, 1024, 1024)$:
+The rescaled uint8 image is normalized directly (0–255 scale) per channel using $\mu = [123.675, 116.28, 103.53]$ and standard deviation $\sigma = [58.395, 57.12, 57.375]$. Bottom-right constant zero padding aligns the tensor to $(1, 3, 1024, 1024)$:
 
 $$
 \text{pad}_{h} = S_{\text{target}} - H_{\text{scaled}}, \qquad \text{pad}_{w} = S_{\text{target}} - W_{\text{scaled}}
@@ -230,14 +233,14 @@ $$
 y_1 = \min \{ y \mid M_{\text{binary}}[y, :] \}, \qquad y_2 = \max \{ y \mid M_{\text{binary}}[y, :] \}
 $$
 
-Coordinates are projected to native image dimensions:
+Valid unpadded mask extents $(W_{\text{prep}}, H_{\text{prep}})$ inside the $256 \times 256$ decoder grid are sliced first, and box coordinates are projected back to native image dimensions:
 
 $$
-x_{1, 2}^{\text{orig}} = \operatorname{clip}\left(x_{1, 2}^{\text{native}} \cdot \frac{W_{\text{orig}}}{S_{\text{native}}},\; 0,\; W_{\text{orig}}\right)
+x_{1, 2}^{\text{orig}} = \operatorname{clip}\left(x_{1, 2}^{\text{native}} \cdot \frac{W_{\text{orig}}}{W_{\text{prep}}},\; 0,\; W_{\text{orig}}\right)
 $$
 
 $$
-y_{1, 2}^{\text{orig}} = \operatorname{clip}\left(y_{1, 2}^{\text{native}} \cdot \frac{H_{\text{orig}}}{S_{\text{native}}},\; 0,\; H_{\text{orig}}\right)
+y_{1, 2}^{\text{orig}} = \operatorname{clip}\left(y_{1, 2}^{\text{native}} \cdot \frac{H_{\text{orig}}}{H_{\text{prep}}},\; 0,\; H_{\text{orig}}\right)
 $$
 
 ### Non-Maximum Suppression & Bilinear Upsampling

@@ -1,16 +1,14 @@
 # SpatialHub
 
-SpatialHub is a Python library for composing deep vision models and geometric algorithms into spatial perception pipelines.
+SpatialHub is a zero-PyTorch Python library for composing ONNX vision models, geometric algorithms, and GPU rendering into 3D perception pipelines.
 
-Building spatial perception systems typically requires integrating separate vision models—such as monocular depth estimation, instance segmentation, keypoint matching, and 6D object pose—with classical geometric algorithms. In practice, connecting these components requires reconciling conflicting coordinate systems, disparate tensor formats, and differing runtime dependencies across individual models.
+Building spatial perception systems typically means combining separate models—depth estimation, segmentation, feature extraction, keypoint matching, and 6D object pose—with geometric solvers and OpenGL display. Connecting them manually introduces CPU-to-GPU memory copies, conflicting coordinate frames, and model-specific glue code.
 
-SpatialHub addresses this by providing standardized geometric data structures, consistent coordinate conventions, and self-contained model inference sessions.
+SpatialHub solves this across two complementary layers: standardized NumPy data contracts (`structures`) and model adapters for clean Python composition, plus GPU-resident `core` primitives for zero-copy ONNX chaining without PyTorch.
 
 ---
 
 ## Architecture
-
-SpatialHub organizes vision models, data structures, and geometric utilities into a structured dataflow:
 
 ![SpatialHub Architecture](assets/arch_concept4_dataflow.svg)
 
@@ -18,47 +16,53 @@ SpatialHub organizes vision models, data structures, and geometric utilities int
 
 Pipelines accept standard vision inputs as raw NumPy arrays, filepaths, or 3D mesh files:
 
-- RGB images and sequential video frames (`uint8` arrays in RGB channel order).
-- Camera intrinsic matrices ($K \in \mathbb{R}^{3 \times 3}$) and raw depth maps.
+- RGB images and video streams (`uint8` arrays in RGB channel order).
+- Camera intrinsic matrices ($K \in \mathbb{R}^{3 \times 3}$) and depth maps.
 - 3D CAD meshes (`.ply`, `.obj`, `.stl`) for template rendering and model-based tracking.
 
-### Inference
+### Model Inference
 
-Models run through isolated ONNX Runtime sessions without requiring a PyTorch installation at runtime:
+Models run through isolated ONNX Runtime sessions without requiring PyTorch at runtime:
 
-- **Hardware Acceleration**: Executes on available hardware providers (`CUDAExecutionProvider`, `TensorrtExecutionProvider`, or CPU fallback).
-- **Weight Resolution**: Pretrained ONNX graphs are downloaded and cached locally from Hugging Face Hub on first run.
-- **Vision Modalities**: Supports distinct perception tasks including monocular and multi-view depth estimation, instance segmentation, visual feature extraction, keypoint matching, and 6D object pose estimation. Each model produces predictions directly in the library's standardized data structures.
+- **Hardware Acceleration**: Executes across `CUDAExecutionProvider`, `TensorrtExecutionProvider`, or `CPUExecutionProvider`.
+- **Weight Resolution**: Resolves local `.onnx` paths or caches pretrained weights from Hugging Face Hub on first run.
+- **Vision Tasks**: Covers monocular and multi-view depth estimation, proposal segmentation, visual embeddings, semi-dense matching, and 6D object pose.
 
-### Standardized Data Structures
+### Core Runtime
 
-Model outputs populate validated dataclasses defined in `spatialhub.structures` instead of unstructured arrays or vendor-specific dictionaries:
+`spatialhub.core` keeps multi-stage ONNX pipelines GPU-resident with minimal boilerplate:
 
-- **Pure NumPy Containers**: Structures hold validated NumPy arrays with zero framework locks.
-- **Leading Batch Dimension**: All fields enforce an explicit leading batch dimension $(N, \dots)$ for consistent dimensional contracts.
-- **Synchronized Slicing**: Indexing operations slice all parallel fields (masks, bounding boxes, scores, identifiers) simultaneously.
-- **Coordinate Conventions**: All camera matrices, 3D coordinates, and $\mathrm{SE}(3)$ transformations strictly adhere to the OpenCV camera coordinate standard ($+X$ right, $+Y$ down, $+Z$ forward along the optical axis).
+- **Device Memory & Binding**: `DeviceTensor`, `IOBindingRunner`, and `TensorPool` chain ONNX outputs directly in VRAM and pre-allocate fixed-capacity batch buffers.
+- **GPU Subgraphs**: `ImagePreprocessor`, `RoiBatcher`, and `DepthUnprojector` upload `uint8` frames once, crop masked ROIs, and back-project depth into 3D points on GPU.
+- **2D Calibration**: `Transform2D` tracks resize, crop, and letterbox geometry alongside camera intrinsics $K$.
 
-### Geometric & Rendering Utilities
+### Data Structures
 
-SpatialHub provides functional utilities and hardware rendering support for spatial data processing:
+Dataclasses in `spatialhub.structures` provide standardized contracts for both high-level model adapters and GPU-resident `core` outputs:
 
-- **Geometric & Spatial Utilities** (`spatialhub.utils`): Stateless operations for camera projection and 3D backprojection, $\mathrm{SE}(3)$ rigid transformation algebra, metric depth range mapping, and 3D bounding box and coordinate axis visual projections.
-- **Hardware Offscreen Rendering** (`spatialhub.utils.moderngl`): Headless ModernGL contexts (EGL, OSMesa, WGL) supporting batched CAD mesh rasterization, multi-buffer generation (color, surface normals, depth), and fullscreen fragment shader filtering.
+- **CPU or GPU Backing**: Array fields accept both `np.ndarray` and `DeviceTensor`, validating shapes and dtypes without triggering GPU-to-CPU downloads.
+- **Leading Batch Axis**: Enforces $(N, \dots)$ shapes with synchronized multi-field slicing across boxes, masks, scores, and poses.
+- **Explicit `.cpu()` Readback**: Calling `.cpu()` on any structure materializes all fields into pure NumPy arrays ready for `spatialhub.utils`.
+- **OpenCV Camera Frame**: Standardizes 3D coordinates and $\mathrm{SE}(3)$ transforms ($+X$ right, $+Y$ down, $+Z$ forward).
 
-### Downstream Applications
+### Geometry & Rendering
 
-The standardized data structures and utilities allow users to construct customized multi-stage vision pipelines, such as:
+- **Spatial Utilities** (`spatialhub.utils`): Stateless CPU NumPy/OpenCV functions for projection, unprojection, $\mathrm{SE}(3)$ rigid transforms, metric depth mapping, and 2D/3D overlays (call `.cpu()` or `.numpy()` before passing GPU outputs).
+- **OpenGL Rendering & Interop**: Offscreen ModernGL contexts (EGL, OSMesa, WGL) for batched CAD template rasterization and fullscreen shaders, plus interactive `glfw` visualization and optional `CudaGLBuffer` / `CudaGLTexture` sharing.
 
-- **6D Object Pose Tracking**: Integrating CAD mesh registration and iterative pose refinement on video streams.
-- **Zero-Shot CAD Detection**: Combining headless CAD viewpoint rendering with visual feature matching for CAD object localization.
-- **Dense 3D Reconstruction**: Backprojecting monocular or multi-view depth maps into registered metric point clouds.
-- **Two-View Geometry**: Establishing geometric point correspondences for relative camera pose estimation.
+### Applications
+
+- **Point-Cloud Streaming**: Real-time monocular depth unprojection directly into an interactive OpenGL viewer.
+- **6D Pose Tracking**: CAD mesh registration and iterative pose refinement over video frames.
+- **Zero-Shot CAD Detection**: Multi-view template rendering paired with masked ROI embeddings.
+- **Dense 3D Fusion**: Metric point-cloud merging across RGB-D and monocular viewpoints.
 
 ---
 
 ## Next Steps
 
-- **[Installation](getting_started/installation.md)**: Hardware execution providers (CUDA, TensorRT, CPU) and optional rendering dependencies.
-- **[Quickstart](getting_started/quickstart.md)**: End-to-end walkthrough running monocular depth estimation, instance segmentation, and 3D point cloud unprojection.
-- **[Model Overview](models/overview.md)**: Catalog of supported model architectures and output contract specifications.
+- **[Installation](getting_started/installation.md)**: Execution providers (`cpu`, `gpu`) and rendering dependencies (`render`).
+- **[Quickstart](getting_started/quickstart.md)**: Depth estimation, segmentation, and 3D point-cloud unprojection walkthrough.
+- **[Core Runtime](core/overview.md)**: GPU-resident tensors, `IOBindingRunner`, subgraphs, and OpenGL interop.
+- **[Model Overview](models/overview.md)**: Supported ONNX model adapters and output contracts.
+- **[Point-Cloud Stream](pipelines/monocular_pointcloud_stream.md)**: Real-time depth-to-OpenGL reference pipeline using `core`.

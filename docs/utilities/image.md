@@ -221,7 +221,7 @@ def normalize_image(
 
 | Argument | Type / Shape | Dtype | Description |
 | :--- | :--- | :--- | :--- |
-| `image` | `(H, W, 3)` or `(..., H, W, 3)` | `uint8` or `float32` | RGB image array. |
+| `image` | `(H, W, 3)` or `(..., H, W, 3)` | `float32` (or `uint8`) | RGB image array. Casts directly to `float32` without dividing by `255.0`; rescale to `[0, 1]` before using `[0, 1]` statistics. |
 | `mean` | `(3,)` or `(1, 1, 3)` | `float32` | Channel-wise means. Default: ImageNet mean `[0.485, 0.456, 0.406]`. |
 | `std` | `(3,)` or `(1, 1, 3)` | `float32` | Channel-wise standard deviations. Default: ImageNet std `[0.229, 0.224, 0.225]`. |
 | `to_chw` | `bool` | - | If `True`, transposes trailing dimensions from `(..., H, W, C)` to `(..., C, H, W)`. Default: `True`. |
@@ -237,7 +237,8 @@ import numpy as np
 from spatialhub.utils import normalize_image
 
 rgb = np.random.randint(0, 256, (480, 640, 3), dtype=np.uint8)
-tensor = normalize_image(rgb, to_chw=True)
+rgb_float = rgb.astype(np.float32) / 255.0
+tensor = normalize_image(rgb_float, to_chw=True)
 
 print("Normalized tensor shape:", tensor.shape)
 print("Normalized tensor dtype:", tensor.dtype)

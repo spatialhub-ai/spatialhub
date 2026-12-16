@@ -104,24 +104,28 @@ Unprojects a 2D depth map into a 3D Cartesian point cloud in the camera referenc
 ```python
 def unproject_depth_map(
     depth: np.ndarray,
-    intrinsics: np.ndarray,
+    K: np.ndarray,
+    z_min: float = 0.001,
+    z_max: float = float("inf"),
 ) -> np.ndarray
 ```
 
 #### Mathematical Formulation
 
-For each pixel coordinate $(u, v)$ with measured depth $Z > 0$:
+For each pixel coordinate $(u, v)$ with measured depth $z_{\text{min}} \le Z \le z_{\text{max}}$:
 
 $$X = \frac{u - c_x}{f_x} \cdot Z, \quad Y = \frac{v - c_y}{f_y} \cdot Z, \quad Z = Z$$
 
-Pixels with $Z \le 0$ or non-finite values are assigned `0.0`.
+Pixels outside $[z_{\text{min}}, z_{\text{max}}]$ or with non-finite depth are assigned `0.0`.
 
 #### Inputs
 
 | Argument | Type / Shape | Dtype | Description |
 | :--- | :--- | :--- | :--- |
 | `depth` | `(H, W)` or `(N, H, W)` | `float32` | Metric depth map in meters. |
-| `intrinsics` | `(3, 3)` or `(N, 3, 3)` | `float32` | Pinhole camera calibration matrix $K$. |
+| `K` | `(3, 3)` or `(N, 3, 3)` | `float32` | Pinhole camera calibration matrix $K$. |
+| `z_min` | `float` | - | Minimum valid depth in meters. Default: `0.001`. |
+| `z_max` | `float` | - | Maximum valid depth in meters. Default: `inf`. |
 
 #### Outputs
 
@@ -216,7 +220,7 @@ Projects 3D points onto the camera image plane, optionally transforming them fro
 
 ```python
 def project_points_to_image(
-    points_3d: np.ndarray,
+    points: np.ndarray,
     intrinsics: np.ndarray,
     pose: np.ndarray | None = None,
 ) -> tuple[np.ndarray, np.ndarray]
@@ -226,7 +230,7 @@ def project_points_to_image(
 
 | Argument | Type / Shape | Dtype | Description |
 | :--- | :--- | :--- | :--- |
-| `points_3d` | `(M, 3)` or `(N, M, 3)` | `float32` | 3D Cartesian coordinates. |
+| `points` | `(M, 3)` or `(N, M, 3)` | `float32` | 3D Cartesian coordinates. |
 | `intrinsics` | `(3, 3)` or `(N, 3, 3)` | `float32` | Pinhole camera calibration matrix $K$. |
 | `pose` | `(4, 4)` or `(N, 4, 4)` | `float32` | Optional rigid transformation $T_{c\leftarrow o}$ mapping points to camera space. |
 
@@ -265,11 +269,12 @@ Converts a pinhole intrinsic calibration matrix into an OpenGL standard projecti
 
 ```python
 def intrinsics_to_projection_matrix(
-    intrinsics: np.ndarray,
-    width: int,
+    K: np.ndarray,
     height: int,
-    znear: float = 0.01,
+    width: int,
+    znear: float = 0.001,
     zfar: float = 100.0,
+    window_coords: str = "y_down",
 ) -> np.ndarray
 ```
 
@@ -277,11 +282,12 @@ def intrinsics_to_projection_matrix(
 
 | Argument | Type / Shape | Dtype | Description |
 | :--- | :--- | :--- | :--- |
-| `intrinsics` | `(3, 3)` or `(..., 3, 3)` | `float32` | OpenCV camera intrinsic matrix. |
-| `width` | `int` | - | Image viewport width in pixels. |
+| `K` | `(3, 3)` or `(..., 3, 3)` | `float32` | OpenCV camera intrinsic matrix. |
 | `height` | `int` | - | Image viewport height in pixels. |
-| `znear` | `float` | - | Near clipping plane in meters. Default: `0.01`. |
+| `width` | `int` | - | Image viewport width in pixels. |
+| `znear` | `float` | - | Near clipping plane in meters. Default: `0.001`. |
 | `zfar` | `float` | - | Far clipping plane in meters. Default: `100.0`. |
+| `window_coords` | `str` | - | Vertical axis origin (`"y_down"` or `"y_up"`). Default: `"y_down"`. |
 
 #### Outputs
 
@@ -299,7 +305,9 @@ k = np.array([
     [0.0, 0.0, 1.0],
 ], dtype=np.float32)
 
-proj_mat = intrinsics_to_projection_matrix(k, width=640, height=480, znear=0.01, zfar=10.0)
+proj_mat = intrinsics_to_projection_matrix(
+    k, height=480, width=640, znear=0.01, zfar=10.0
+)
 print("Projection matrix shape:", proj_mat.shape)
 ```
 
@@ -311,7 +319,7 @@ Samples quasi-uniform points on a 2-sphere using a spherical Fibonacci lattice.
 
 ```python
 def sample_sphere_points(
-    num_points: int = 100,
+    num_points: int,
     radius: float = 1.0,
 ) -> np.ndarray
 ```
@@ -320,7 +328,7 @@ def sample_sphere_points(
 
 | Argument | Type | Description |
 | :--- | :--- | :--- |
-| `num_points` | `int` | Number of sample vertices. Default: `100`. |
+| `num_points` | `int` | Number of sample vertices (`> 0`). |
 | `radius` | `float` | Sphere radius in meters. Default: `1.0`. |
 
 #### Outputs
@@ -340,14 +348,12 @@ print("Sphere points shape:", pts.shape)
 
 ### `sample_sphere_poses`
 
-Generates camera-to-world extrinsic poses on a sphere looking toward a central target.
+Generates camera-to-world extrinsic poses on a sphere oriented toward `(0, 0, 0)`.
 
 ```python
 def sample_sphere_poses(
-    num_views: int = 100,
+    num_viewpoints: int = 42,
     radius: float = 1.0,
-    look_at: tuple[float, float, float] | np.ndarray = (0.0, 0.0, 0.0),
-    up_vector: tuple[float, float, float] | np.ndarray = (0.0, 0.0, 1.0),
 ) -> np.ndarray
 ```
 
@@ -355,21 +361,19 @@ def sample_sphere_poses(
 
 | Argument | Type / Shape | Description |
 | :--- | :--- | :--- |
-| `num_views` | `int` | Number of camera views. Default: `100`. |
-| `radius` | `float` | Orbit distance from the camera center to `look_at`. Default: `1.0`. |
-| `look_at` | `(3,)` or 3-tuple | Target focus point coordinates. Default: `(0, 0, 0)`. |
-| `up_vector` | `(3,)` or 3-tuple | World reference up direction. Default: `(0, 0, 1)`. |
+| `num_viewpoints` | `int` | Number of camera views (`> 0`). Default: `42`. |
+| `radius` | `float` | Orbit distance from `(0, 0, 0)` in meters. Default: `1.0`. |
 
 #### Outputs
 
-- Returns camera-to-world rigid transformation matrices of shape `(num_views, 4, 4)`, dtype `float32`.
+- Returns camera-to-world rigid transformation matrices of shape `(num_viewpoints, 4, 4)`, dtype `float32`.
 
 #### Example
 
 ```python
 from spatialhub.utils import sample_sphere_poses
 
-poses = sample_sphere_poses(num_views=64, radius=0.8)
+poses = sample_sphere_poses(num_viewpoints=64, radius=0.8)
 print("Extrinsic poses shape:", poses.shape)
 ```
 
@@ -377,14 +381,13 @@ print("Extrinsic poses shape:", poses.shape)
 
 ### `sample_icosphere_poses`
 
-Generates camera viewpoints by recursively subdividing an icosahedron surface.
+Generates camera viewpoints looking at `(0, 0, 0)` by recursively subdividing an icosahedron surface.
 
 ```python
 def sample_icosphere_poses(
-    subdivisions: int = 2,
+    subdivisions: int | None = None,
+    min_n_views: int | None = None,
     radius: float = 1.0,
-    look_at: tuple[float, float, float] | np.ndarray = (0.0, 0.0, 0.0),
-    up_vector: tuple[float, float, float] | np.ndarray = (0.0, 0.0, 1.0),
 ) -> np.ndarray
 ```
 
@@ -392,10 +395,9 @@ def sample_icosphere_poses(
 
 | Argument | Type | Description |
 | :--- | :--- | :--- |
-| `subdivisions` | `int` | Number of recursive triangle subdivisions ($\ge 0$). Resulting view count is $V = 10 \cdot 4^{\text{subdivisions}} + 2$. Default: `2` (162 views). |
+| `subdivisions` | `int \| None` | Number of recursive triangle subdivisions ($\ge 0$). Resulting view count is $V = 10 \cdot 4^{\text{subdivisions}} + 2$. Defaults to `1` (`42` views) when both `subdivisions` and `min_n_views` are `None`. |
+| `min_n_views` | `int \| None` | Optional minimum viewpoint count used to pick the smallest subdivision level when `subdivisions` is `None`. |
 | `radius` | `float` | Orbit distance in meters. Default: `1.0`. |
-| `look_at` | `(3,)` or 3-tuple | Target focus point coordinates. Default: `(0, 0, 0)`. |
-| `up_vector` | `(3,)` or 3-tuple | World reference up direction. Default: `(0, 0, 1)`. |
 
 #### Outputs
 

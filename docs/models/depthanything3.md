@@ -46,7 +46,10 @@ from spatialhub import DepthAnything3
 estimator = DepthAnything3(model_name="da3_base")
 
 # Direct absolute metric depth model with CUDA execution
-estimator = DepthAnything3(model_name="da3metric_large", providers=["CUDAExecutionProvider"])
+estimator = DepthAnything3(
+    model_name="da3metric_large",
+    providers=["CUDAExecutionProvider"],
+)
 ```
 
 ### Parameters
@@ -77,7 +80,7 @@ result = estimator.estimate_depth(images=["frame_01.jpg", "frame_02.jpg"])
 
 | Parameter | Type | Default | Description |
 | :--- | :--- | :--- | :--- |
-| `images` | `list[np.ndarray | str | Path]` | *required* | Sequence of RGB images as file paths or arrays $(H, W, 3)$. |
+| `images` | `np.ndarray | DeviceTensor | str | Path | list[...]` | *required* | Single image, `(H, W, 3)` / `(N, H, W, 3)` array or `DeviceTensor`, or sequence of paths/arrays. |
 | `extrinsics` | `list[np.ndarray] | None` | `None` | Optional camera world-to-camera poses $(N, 4, 4)$ for metric trajectory alignment. |
 | `intrinsics` | `list[np.ndarray] | None` | `None` | Optional camera pinhole intrinsics $(N, 3, 3)$. Estimated if omitted. |
 
@@ -138,9 +141,15 @@ Visualization is saved to `examples/output/da3_depth.png`.
     ```python
     from spatialhub import DepthAnything3
 
-    with DepthAnything3(model_name="da3metric_large", providers=["CUDAExecutionProvider"]) as estimator:
-        result = estimator.estimate_depth(images=["indoor_scene.jpg"], intrinsics=camera_intrinsics)
-        print("Metric depth output range (meters):", result.depth.min(), result.depth.max())
+    with DepthAnything3(
+        model_name="da3metric_large",
+        providers=["CUDAExecutionProvider"],
+    ) as estimator:
+        result = estimator.estimate_depth(
+            images=["indoor_scene.jpg"],
+            intrinsics=camera_intrinsics,
+        )
+        print("Metric range (m):", result.depth.min(), result.depth.max())
     ```
 
 ??? example "Nested Dual-Model Metric Projection"
@@ -148,9 +157,12 @@ Visualization is saved to `examples/output/da3_depth.png`.
     ```python
     from spatialhub import DepthAnything3
 
-    with DepthAnything3(model_name="da3nested_giant_large", providers=["CUDAExecutionProvider"]) as estimator:
+    with DepthAnything3(
+        model_name="da3nested_giant_large",
+        providers=["CUDAExecutionProvider"],
+    ) as estimator:
         result = estimator.estimate_depth(images=["indoor_scene.jpg"])
-        print("Metric depth output range (meters):", result.depth.min(), result.depth.max())
+        print("Metric range (m):", result.depth.min(), result.depth.max())
     ```
 
 ---
@@ -187,7 +199,7 @@ $$
 Scale parameter $s^*$ is fitted over the valid pixel subset $\Omega$:
 
 $$
-\Omega = \{ (u, v) \mid C_{\text{rel}}(u, v) > \tau_{\text{conf}} \land M_{\text{sky}}(u, v) \le 0.5 \}
+\Omega = \{ (u, v) \mid C_{\text{rel}}(u, v) > \tau_{\text{conf}} \land M_{\text{sky}}(u, v) < 0.3 \}
 $$
 
 Sky regions represent optical infinity (zero parallax), which causes ill-conditioned scale fitting and large scale overestimation. Excluding sky pixels and low-confidence predictions confines regression to well-defined physical surfaces:
@@ -1079,14 +1091,7 @@ Evaluates sequential dual-session forward execution (`main_session` + `da3metric
         --opset 18
     ```
 
-    | Parameter | Type | Default | Description |
-    | :--- | :--- | :--- | :--- |
-    | `--variant` | `str` | `"base"` | Target model variant (`small`, `base`, `large`, `giant`, `mono_large`, `metric_large`, or `all`). |
-    | `--checkpoint` | `str` | `None` | Path to pretrained checkpoint directory or Hugging Face repo ID (downloaded if omitted). |
-    | `--output-folder` | `str` | `onnx_weight` | Destination directory for exported `.onnx` model files. |
-    | `--width` | `int` | `504` | Input image width in pixels (must be a multiple of 14, $\ge 392$). |
-    | `--height` | `int` | `504` | Input image height in pixels (must be a multiple of 14, $\ge 392$). |
-    | `--opset` | `int` | `18` | ONNX Operator Set version. |
+    Run `uv run tools/export/export_depth_anything_3.py --help` for `--num-views`, `--static`, `--fp16`, `--keep-io-types`, and `--checkpoint` options.
 
 === "Parity Check"
     ```bash
@@ -1097,13 +1102,7 @@ Evaluates sequential dual-session forward execution (`main_session` + `da3metric
         --output-file .profile/parity_da3.md
     ```
 
-    | Parameter | Type | Default | Description |
-    | :--- | :--- | :--- | :--- |
-    | `--variant` | `str` | `"all"` | Target model variant (`small`, `base`, `large`, `giant`, `mono_large`, `metric_large`, `nested_*`, or `all`). |
-    | `--view-counts` | `list[int]` | `[1, 2, 4]` | Sequence view counts to evaluate ($N=1$ for single-view, $N \ge 2$ for multi-view). |
-    | `--dataset-dir` | `str` | `None` | Path to extracted HiRoom benchmark dataset directory (defaults to `.cache/hiroom`). |
-    | `--model-dir` | `str` | `None` | Optional directory containing local `.onnx` model weight files. |
-    | `--output-file` | `str` | `None` | Optional file path to save Markdown parity summary table. |
+    Run `uv run tools/benchmark/parity_depth_anything_3.py --help` for `--mode`, `--model-dir`, and evaluation options.
 
 === "Performance Profile"
     ```bash
@@ -1118,17 +1117,7 @@ Evaluates sequential dual-session forward execution (`main_session` + `da3metric
         --output-file .profile/profile_da3_small.md
     ```
 
-    | Parameter | Type | Default | Description |
-    | :--- | :--- | :--- | :--- |
-    | `--variant` | `str` | `"all"` | Model preset name to profile (`da3_small`, `da3_base`, etc., or `all`). |
-    | `--provider` | `str` | `"all"` | Execution provider filter (`cuda`, `cpu`, or `all`). |
-    | `--process-res` | `list[int]` | `[504]` | Spatial input resolutions to evaluate (must be multiples of 14). |
-    | `--view-counts` | `list[int]` | `[1, 2]` | View counts to evaluate per run ($N=1$ for single-image, $\ge 2$ for multi-view). |
-    | `--dataset-dir` | `str` | `None` | Path to extracted HiRoom dataset directory (defaults to `.cache/hiroom`). |
-    | `--model-dir` | `str` | `None` | Optional directory containing local `.onnx` weight files. |
-    | `--warmup` | `int` | `10` | Number of unmeasured warmup iterations. |
-    | `--iterations` | `int` | `50` | Number of timed measurement iterations. |
-    | `--output-file` | `str` | `None` | Markdown report path to incrementally append completed results. |
+    Run `uv run tools/benchmark/profile_depth_anything_3.py --help` for `--process-res-method` and `--model-dir` options.
 
 ---
 

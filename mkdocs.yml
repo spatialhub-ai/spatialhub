@@ -88,6 +88,17 @@ nav:
   - Getting Started:
       - Installation: getting_started/installation.md
       - Quickstart: getting_started/quickstart.md
+  - Core Runtime:
+      - Overview: core/overview.md
+      - Device Tensors: core/device_tensor.md
+      - Model Runner: core/iobinding_runner.md
+      - Preprocessing: core/preprocessing_and_rois.md
+      - Tensor Pool: core/tensor_pool.md
+      - 2D Transforms: core/spatial_transform.md
+      - Depth Unprojection: core/depth_unprojection.md
+      - OpenGL Interop: core/cuda_gl_interop.md
+      - End-to-End Pipeline: core/end_to_end_pipeline.md
+      - API Reference: core/api_reference.md
   - Structures:
       - Poses & Cameras: structures/poses_and_cameras.md
       - Perception: structures/perception_primitives.md
@@ -113,6 +124,7 @@ nav:
       - CNOS: models/cnos.md
       - FoundationPose: models/foundationpose.md
   - Reference Pipelines:
+      - Point-Cloud Stream: pipelines/monocular_pointcloud_stream.md
       - RGB-D Fusion: pipelines/rgbd_fusion.md
       - Monocular Fusion: pipelines/monocular_fusion.md
       - CAD Pose Tracking: pipelines/cad_pose_tracking.md

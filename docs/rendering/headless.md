@@ -36,7 +36,10 @@ Returns an active `moderngl.Context` instance configured for offscreen rendering
 Use `validate_moderngl_context` to verify that an object is an active, unreleased ModernGL context before binding GPU buffers or executing draw calls:
 
 ```python
-from spatialhub.utils.moderngl import create_moderngl_context, validate_moderngl_context
+from spatialhub.utils.moderngl import (
+    create_moderngl_context,
+    validate_moderngl_context,
+)
 
 ctx = create_moderngl_context()
 

@@ -38,7 +38,7 @@ source .venv/bin/activate  # On Windows: .venv\Scripts\activate
 SpatialHub packages dependencies into modular extras:
 - `cpu`: Installs `onnxruntime` for CPU execution.
 - `gpu`: Installs `onnxruntime-gpu` for CUDA and TensorRT acceleration.
-- `render`: Installs `moderngl`, `trimesh`, and `scipy` for 3D mesh template rasterization and fullscreen shaders.
+- `render`: Installs `moderngl`, `glfw`, `trimesh`, and `scipy` for 3D mesh template rasterization, fullscreen shaders, and interactive OpenGL rendering.
 
 Select the target configuration for your runtime:
 
@@ -66,9 +66,9 @@ Using `pip`:
 pip install "spatialhub[gpu]"
 ```
 
-### 3D CAD & ModernGL Rendering
+### 3D CAD & OpenGL Rendering
 
-For workflows requiring 3D CAD template rendering or GPU shader filtering (e.g., CNOS, FoundationPose):
+For workflows requiring 3D CAD template rendering, GPU shader filtering, or interactive OpenGL visualization (e.g., CNOS, FoundationPose, Point-Cloud Stream):
 
 **CPU with rendering:**
 ```bash
@@ -144,12 +144,16 @@ Verify the installation and inspect the available ONNX Runtime execution provide
 
 Using `python`:
 ```bash
-python -c "import spatialhub as sh, onnxruntime as ort; print(f'SpatialHub installed: True (v{sh.__version__})'); print(f'Active providers:     {ort.get_available_providers()}')"
+python -c "import spatialhub as sh, onnxruntime as ort; \
+print(f'SpatialHub v{sh.__version__}'); \
+print(f'Active providers: {ort.get_available_providers()}')"
 ```
 
 Using `uv`:
 ```bash
-uv run python -c "import spatialhub as sh, onnxruntime as ort; print(f'SpatialHub installed: True (v{sh.__version__})'); print(f'Active providers:     {ort.get_available_providers()}')"
+uv run python -c "import spatialhub as sh, onnxruntime as ort; \
+print(f'SpatialHub v{sh.__version__}'); \
+print(f'Active providers: {ort.get_available_providers()}')"
 ```
 
 Expected output in a GPU-configured environment:

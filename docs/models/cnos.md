@@ -48,14 +48,32 @@ cnos = CNOS.from_cad_model(
 | `segmentor` | `FastSAM | SAM` | *required* | Initialized FastSAM or SAM proposal segmentor sub-adapter instance. |
 | `model_unit` | `str | float` | `"m"` | Linear unit of raw mesh vertices (`"m"`, `"cm"`, `"mm"`, or float scale factor). |
 | `num_viewpoints` | `int` | `42` | Number of viewpoint cameras sampled on a sphere around the CAD object. |
+| `poses` | `CameraExtrinsics | np.ndarray | list | Path | None` | `None` | Optional explicit camera poses replacing spherical sampling. |
+| `pose_unit` | `str | float` | `"m"` | Linear unit of supplied `poses` (`"m"`, `"cm"`, `"mm"`, or float factor). |
+| `intrinsics` | `CameraIntrinsics | np.ndarray | list | None` | `None` | Optional template rendering intrinsics (defaults to synthetic `640x480`, `fx=fy=640`). |
+| `radius` | `float` | `0.4` | Orbit radius in meters used when `poses` is omitted. |
+| `renderer` | `TemplateRenderer | None` | `None` | Optional pre-initialized `TemplateRenderer` instance to reuse across objects. |
 | `template_output_dir` | `str | Path | None` | `None` | Optional directory path to serialize rendered multi-view RGBA CAD templates to disk. |
 | `object_name` | `str | None` | `None` | Semantic label for detected object instances (defaults to model filename stem). |
 | `top_k` | `int` | `5` | Number of highest-scoring template viewpoints averaged per candidate proposal. |
 | `chunk_size` | `int` | `32` | Batch chunk size for processing proposal crops through the descriptor. |
 
+### From Pre-rendered Templates
+
+Construct `CNOS` directly from RGBA images, `(M, H, W, 3/4)` arrays, or [`ImageBuffers`](../structures/scene_and_bounds.md#imagebuffers) using `CNOS.from_templates(...)` (skips ModernGL CAD rendering when templates are cached on disk):
+
+```python
+cnos = CNOS.from_templates(
+    templates=template_rgba_paths,
+    descriptor=descriptor,
+    segmentor=segmentor,
+    object_name="valve",
+)
+```
+
 ### From Pre-computed Features
 
-Instantiate `CNOS` directly using pre-computed reference features via `CNOS.__init__`:
+Instantiate `CNOS` directly using pre-computed reference features via `CNOS.__init__`, or swap descriptors later with `cnos.set_reference_features(reference_features, object_name=...)`:
 
 ```python
 cnos = CNOS(
@@ -111,7 +129,7 @@ The `generate_masks` method returns an [`InstanceSegmentation`](../structures/pe
 | `boxes` | `(N, 4)` | `np.float32` | Bounding boxes in `[x1, y1, x2, y2]` native pixel space. |
 | `masks` | `(N, H, W)` | `bool` | Binary instance segmentation masks at native scene resolution $(H, W)$. |
 | `scores` | `(N,)` | `np.float32` | Averaged top-$k$ cosine similarity matching scores in $[0, 1]$. |
-| `ids` | `(N,)` | `np.int32` | Detection candidate identifiers. |
+| `ids` | `(N,)` | `np.int64` | Detection candidate identifiers (`0..N-1`). |
 | `names` | `list[str]` | `list[str]` | Configured object semantic class name per detected instance. |
 
 ---
@@ -209,7 +227,7 @@ $$
 P_m = [R_m \mid t_m] \in \mathrm{SE}(3), \qquad \forall m \in \{1, \dots, M\}
 $$
 
-For each viewpoint, off-screen ModernGL OpenGL rendering generates RGBA buffers $I_{\text{rgba}}^{(m)} \in [0, 255]^{H \times W \times 4}$. The rendered alpha channel isolates the CAD contour:
+For each viewpoint, off-screen ModernGL OpenGL rendering generates RGBA buffers $I_{\text{rgba}}^{(m)} \in [0, 255]^{H \times W \times 4}$ (defaulting to $640 \times 480$, synthetic $f_x = f_y = W$, and sphere `radius = 0.4` m when `intrinsics` and `poses` are omitted). The rendered alpha channel isolates the CAD contour:
 
 $$
 M_{\text{cad}} = (I_{\text{rgba}}^{(m)}[:, :, 3] > 0)
@@ -371,11 +389,7 @@ Latency, throughput, host RAM delta, and peak device VRAM footprint measured acr
         --output-folder onnx_weight
     ```
 
-    | Parameter | Type | Default | Description |
-    | :--- | :--- | :--- | :--- |
-    | `--variant` | `str` | *Required* | Model variant identifier for the sub-adapter export script. |
-    | `--output-folder` | `str` | `"onnx_weight"` | Target directory for exported `.onnx` model files. |
-    | `--opset` | `int` | `17` | ONNX Operator Set version. |
+    Run any export script with `--help` for variant, `--static`, `--fp16`, and resolution options (`--variant` defaults to `"vitl14"`, `"x"`, and `"vit_b"` respectively).
 
 === "Parity Check"
     ```bash
@@ -388,14 +402,7 @@ Latency, throughput, host RAM delta, and peak device VRAM footprint measured acr
         --output-file .profile/parity_cnos.md
     ```
 
-    | Parameter | Type | Default | Description |
-    | :--- | :--- | :--- | :--- |
-    | `--descriptor-variant` | `str` | `"vitl14"` | DINOv2 descriptor variant (`vits14`, `vitb14`, `vitl14`, `vitg14`). |
-    | `--segmentor-variant` | `str` | `"s"` | FastSAM proposal segmentor variant (`s` or `x`). |
-    | `--mesh-path` | `str` | `None` | Optional path to 3D CAD mesh file (`.ply`, `.obj`). |
-    | `--image-path` | `str` | `None` | Optional path to scene RGB image file. |
-    | `--num-viewpoints` | `int` | `42` | Number of template viewpoints to render on sphere. |
-    | `--output-file` | `str` | `None` | Optional path to append Markdown parity report. |
+    Run `uv run tools/benchmark/parity_cnos.py --help` for full CLI flags.
 
 === "Performance Profile"
     ```bash
@@ -411,16 +418,6 @@ Latency, throughput, host RAM delta, and peak device VRAM footprint measured acr
         --output-file .profile/profile_cnos.md
     ```
 
-    | Parameter | Type | Default | Description |
-    | :--- | :--- | :--- | :--- |
-    | `--descriptor-variant` | `str` | `"vitl14"` | DINOv2 descriptor variant to profile. |
-    | `--segmentor-variant` | `str` | `"s"` | FastSAM proposal segmentor variant to profile. |
-    | `--provider` | `str` | `"all"` | Target execution provider filter (`cuda`, `cpu`, or `all`). |
-    | `--mesh-path` | `str` | `None` | Optional path to 3D CAD mesh file. |
-    | `--image-path` | `str` | `None` | Optional path to scene RGB image file. |
-    | `--num-viewpoints` | `int` | `42` | Number of spherical template viewpoints. |
-    | `--warmup` | `int` | `1` | Number of unmeasured warmup iterations. |
-    | `--iters` | `int` | `5` | Number of timed measurement iterations. |
-    | `--output-file` | `str` | `None` | Optional path to save Markdown benchmark report. |
+    Run `uv run tools/benchmark/profile_cnos.py --help` for `--model-dir` and timing flags.
 
 ---

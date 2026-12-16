@@ -1,6 +1,9 @@
 # Perception Primitives
 
-The `spatialhub.structures` module provides standardized dataclasses for 2D spatial detections, dense embeddings, and two-view geometric correspondences emitted by vision adapters.
+The `spatialhub.structures` module provides standardized dataclasses for 2D spatial detections, dense embeddings, and two-view geometric correspondences emitted by vision adapters and GPU pipelines.
+
+!!! note "GPU Backing & `.cpu()` Materialization"
+    All array fields accept `np.ndarray | DeviceTensor`. Passing a `DeviceTensor` validates shapes and supports batch slicing in VRAM without CPU copies; call `.cpu()` when passing fields into NumPy-only functions in `spatialhub.utils`.
 
 ## `InstanceSegmentation`
 
@@ -10,10 +13,10 @@ Container for detected 2D object instances, segmentation masks, and bounding pro
 
 | Attribute | Type | Shape | Dtype | Description |
 | :--- | :--- | :--- | :--- | :--- |
-| `masks` | `np.ndarray` | `(N, H, W)` | `bool` or `uint8` | Binary instance masks. |
-| `boxes` | `np.ndarray` | `(N, 4)` | `float32` | Bounding box coordinates in $[x_1, y_1, x_2, y_2]$ pixel format. |
-| `scores` | `np.ndarray` | `(N,)` | `float32` | Detection confidence scores in $[0.0, 1.0]$. |
-| `ids` | `np.ndarray | None` | `(N,)` | `int64` | Optional class or instance identifier integers. |
+| `masks` | `np.ndarray | DeviceTensor` | `(N, H, W)` | `bool` or `uint8` | Binary instance masks. |
+| `boxes` | `np.ndarray | DeviceTensor` | `(N, 4)` | `float32` | Bounding box coordinates in $[x_1, y_1, x_2, y_2]$ pixel format. |
+| `scores` | `np.ndarray | DeviceTensor` | `(N,)` | `float32` | Detection confidence scores in $[0.0, 1.0]$. |
+| `ids` | `np.ndarray | DeviceTensor | None` | `(N,)` | `int64` | Optional class or instance identifier integers. |
 | `names` | `list[str] | None` | length $N$ | `str` | Optional class label names. |
 
 ### Validation and Slicing
@@ -49,9 +52,9 @@ Represents pairwise 2D point correspondences between two camera views (e.g. from
 
 | Attribute | Type | Shape | Dtype | Description |
 | :--- | :--- | :--- | :--- | :--- |
-| `keypoints_a` | `np.ndarray` | `(N, 2)` | `float32` | Matched keypoints in View A in $(x, y)$ pixel coordinates. |
-| `keypoints_b` | `np.ndarray` | `(N, 2)` | `float32` | Matched keypoints in View B in $(x, y)$ pixel coordinates. |
-| `confidence` | `np.ndarray` | `(N,)` | `float32` | Match confidence scores in $[0.0, 1.0]$. |
+| `keypoints_a` | `np.ndarray | DeviceTensor` | `(N, 2)` | `float32` | Matched keypoints in View A in $(x, y)$ pixel coordinates. |
+| `keypoints_b` | `np.ndarray | DeviceTensor` | `(N, 2)` | `float32` | Matched keypoints in View B in $(x, y)$ pixel coordinates. |
+| `confidence` | `np.ndarray | DeviceTensor` | `(N,)` | `float32` | Match confidence scores in $[0.0, 1.0]$. |
 
 ### Correspondence Slicing
 
@@ -82,7 +85,7 @@ Represents global image representations or dense spatial feature tensors (e.g. f
 
 | Attribute | Type | Shape | Dtype | Description |
 | :--- | :--- | :--- | :--- | :--- |
-| `features` | `np.ndarray` | `(N, D)` or `(N, H, W, D)` | `float32` | Floating-point embedding tensor. |
+| `features` | `np.ndarray | DeviceTensor` | `(N, D)` or `(N, H, W, D)` | `float16` or `float32` | Floating-point embedding tensor. |
 | `embedding_type` | `Literal["global", "dense"]` | scalar | `str` | Representation format (`"global"` or `"dense"`). |
 | `l2_normalized` | `bool` | scalar | `bool` | Whether embeddings are unit L2-normalized along channel axis $D$. |
 
@@ -101,6 +104,22 @@ dense_feats = FeatureEmbedding(
     l2_normalized=True,
 )
 print("Feature map tensor shape:", dense_feats.features.shape)
+```
+
+GPU ONNX model outputs (`DeviceTensor`) wrap directly in the same container, support zero-copy batch slicing, and convert to NumPy via `.cpu()`:
+
+```python title="gpu_embedding_structure.py"
+import numpy as np
+from spatialhub.core import DeviceTensor
+from spatialhub.structures import FeatureEmbedding
+
+gpu_cls = DeviceTensor.from_numpy(np.ones((4, 384), dtype=np.float32))
+emb_gpu = FeatureEmbedding(
+    features=gpu_cls, embedding_type="global", l2_normalized=True
+)
+
+first_two = emb_gpu[:2]       # Zero-copy batch slice on device
+first_two_cpu = first_two.cpu()  # Materializes NumPy arrays on host
 ```
 
 ---

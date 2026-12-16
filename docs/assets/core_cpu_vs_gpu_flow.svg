@@ -1,0 +1,89 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 360" width="1120" height="360" font-family="Inter, Segoe UI, system-ui, sans-serif">
+  <defs>
+    <marker id="arr-red" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#ef4444"/>
+    </marker>
+    <marker id="arr-blue" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#38bdf8"/>
+    </marker>
+    <marker id="arr-green" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#34d399"/>
+    </marker>
+  </defs>
+
+  <rect width="1120" height="360" rx="12" fill="#0f172a" stroke="#1e293b" stroke-width="1.5"/>
+
+  <!-- Top Row: Standard session.run() -->
+  <text x="28" y="34" fill="#fca5a5" font-size="13" font-weight="700" letter-spacing="0.04em">STANDARD SINGLE-CALL PATTERN (session.run() BETWEEN STAGES)</text>
+  <rect x="24" y="46" width="1072" height="114" rx="10" fill="#182234" stroke="#334155" stroke-width="1.2"/>
+
+  <rect x="44" y="68" width="170" height="68" rx="8" fill="#1e293b" stroke="#475569"/>
+  <text x="129" y="96" fill="#f8fafc" font-size="12.5" font-weight="600" text-anchor="middle">Camera Frame (CPU)</text>
+  <text x="129" y="116" fill="#94a3b8" font-size="10.5" text-anchor="middle">To float32 (4x size)</text>
+
+  <line x1="214" y1="102" x2="262" y2="102" stroke="#ef4444" stroke-width="2" marker-end="url(#arr-red)"/>
+  <text x="238" y="92" fill="#fca5a5" font-size="9.5" font-weight="600" text-anchor="middle">H2D</text>
+
+  <rect x="266" y="68" width="150" height="68" rx="8" fill="#1e1b4b" stroke="#6366f1"/>
+  <text x="341" y="96" fill="#f8fafc" font-size="12.5" font-weight="600" text-anchor="middle">Model 1 (GPU)</text>
+  <text x="341" y="116" fill="#a5b4fc" font-size="10.5" text-anchor="middle">session.run()</text>
+
+  <line x1="416" y1="102" x2="464" y2="102" stroke="#ef4444" stroke-width="2" marker-end="url(#arr-red)"/>
+  <text x="440" y="92" fill="#fca5a5" font-size="9.5" font-weight="600" text-anchor="middle">D2H</text>
+
+  <rect x="468" y="68" width="184" height="68" rx="8" fill="#1e293b" stroke="#475569"/>
+  <text x="560" y="96" fill="#f8fafc" font-size="12.5" font-weight="600" text-anchor="middle">CPU Crop &amp; Resize Loop</text>
+  <text x="560" y="116" fill="#94a3b8" font-size="10.5" text-anchor="middle">K x cv2.resize + normalize</text>
+
+  <line x1="652" y1="102" x2="700" y2="102" stroke="#ef4444" stroke-width="2" marker-end="url(#arr-red)"/>
+  <text x="676" y="92" fill="#fca5a5" font-size="9.5" font-weight="600" text-anchor="middle">H2D</text>
+
+  <rect x="704" y="68" width="150" height="68" rx="8" fill="#1e1b4b" stroke="#6366f1"/>
+  <text x="779" y="96" fill="#f8fafc" font-size="12.5" font-weight="600" text-anchor="middle">Model 2 (GPU)</text>
+  <text x="779" y="116" fill="#a5b4fc" font-size="10.5" text-anchor="middle">New allocation per K</text>
+
+  <line x1="854" y1="102" x2="902" y2="102" stroke="#ef4444" stroke-width="2" marker-end="url(#arr-red)"/>
+  <text x="878" y="92" fill="#fca5a5" font-size="9.5" font-weight="600" text-anchor="middle">D2H</text>
+
+  <rect x="906" y="68" width="170" height="68" rx="8" fill="#1e293b" stroke="#475569"/>
+  <text x="991" y="96" fill="#f8fafc" font-size="12.5" font-weight="600" text-anchor="middle">CPU 3D / App Output</text>
+  <text x="991" y="116" fill="#94a3b8" font-size="10.5" text-anchor="middle">Unproject / GL upload</text>
+
+  <!-- Bottom Row: GPU-Resident Flow -->
+  <text x="28" y="194" fill="#38bdf8" font-size="13" font-weight="700" letter-spacing="0.04em">GPU-RESIDENT FLOW (IOBINDING + SPATIALHUB.CORE HELPERS)</text>
+  <rect x="24" y="206" width="1072" height="130" rx="10" fill="#182234" stroke="#0284c7" stroke-width="1.4"/>
+
+  <rect x="44" y="238" width="160" height="72" rx="8" fill="#1e293b" stroke="#475569"/>
+  <text x="124" y="268" fill="#f8fafc" font-size="12.5" font-weight="600" text-anchor="middle">Camera Frame (CPU)</text>
+  <text x="124" y="288" fill="#94a3b8" font-size="10.5" text-anchor="middle">Raw uint8 RGB (1x size)</text>
+
+  <line x1="204" y1="274" x2="254" y2="274" stroke="#38bdf8" stroke-width="2" marker-end="url(#arr-blue)"/>
+  <text x="229" y="263" fill="#7dd3fc" font-size="9.5" font-weight="600" text-anchor="middle">1x H2D</text>
+
+  <!-- Shared GPU Zone -->
+  <rect x="260" y="218" width="600" height="106" rx="10" fill="#0b132b" stroke="#38bdf8" stroke-dasharray="6 4"/>
+  <text x="276" y="236" fill="#38bdf8" font-size="10.5" font-weight="700" letter-spacing="0.04em">SHARED GPU VRAM (NO INTER-STAGE CPU COPIES)</text>
+
+  <rect x="276" y="248" width="164" height="62" rx="8" fill="#1e1b4b" stroke="#6366f1"/>
+  <text x="358" y="274" fill="#f8fafc" font-size="12" font-weight="600" text-anchor="middle">GPU Prep &amp; Model 1</text>
+  <text x="358" y="294" fill="#a5b4fc" font-size="10" text-anchor="middle">Cast, resize, normalize</text>
+
+  <line x1="440" y1="279" x2="470" y2="279" stroke="#38bdf8" stroke-width="2" marker-end="url(#arr-blue)"/>
+
+  <rect x="476" y="248" width="174" height="62" rx="8" fill="#1e1b4b" stroke="#6366f1"/>
+  <text x="563" y="274" fill="#f8fafc" font-size="12" font-weight="600" text-anchor="middle">GPU Crop &amp; Pool</text>
+  <text x="563" y="294" fill="#a5b4fc" font-size="10" text-anchor="middle">Crop K boxes into pool</text>
+
+  <line x1="650" y1="279" x2="680" y2="279" stroke="#38bdf8" stroke-width="2" marker-end="url(#arr-blue)"/>
+
+  <rect x="686" y="248" width="158" height="62" rx="8" fill="#1e1b4b" stroke="#6366f1"/>
+  <text x="765" y="274" fill="#f8fafc" font-size="12" font-weight="600" text-anchor="middle">Model 2 / 3D Math</text>
+  <text x="765" y="294" fill="#a5b4fc" font-size="10" text-anchor="middle">Features or 3D points</text>
+
+  <line x1="860" y1="274" x2="900" y2="274" stroke="#34d399" stroke-width="2" marker-end="url(#arr-green)"/>
+
+  <rect x="906" y="236" width="170" height="76" rx="8" fill="#064e3b" stroke="#34d399"/>
+  <text x="991" y="264" fill="#ecfdf5" font-size="12" font-weight="600" text-anchor="middle">Your App Output</text>
+  <text x="991" y="282" fill="#a7f3d0" font-size="10" text-anchor="middle">Compact results on CPU,</text>
+  <text x="991" y="297" fill="#a7f3d0" font-size="10" text-anchor="middle">or optional OpenGL view</text>
+</svg>

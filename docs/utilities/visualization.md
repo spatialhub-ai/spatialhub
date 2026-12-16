@@ -283,7 +283,9 @@ kpts_a = np.array([[100.0, 150.0], [200.0, 250.0]], dtype=np.float32)
 kpts_b = np.array([[110.0, 145.0], [210.0, 240.0]], dtype=np.float32)
 conf = np.array([0.92, 0.88], dtype=np.float32)
 
-matched_vis = visualize_matched_keypoints(img_a, img_b, kpts_a, kpts_b, confidence=conf)
+matched_vis = visualize_matched_keypoints(
+    img_a, img_b, kpts_a, kpts_b, confidence=conf
+)
 print("Side-by-side canvas shape:", matched_vis.shape)
 ```
 

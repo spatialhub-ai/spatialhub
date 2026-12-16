@@ -2,6 +2,9 @@
 
 SpatialHub provides ONNX Runtime inference adapters for deep vision architectures across spatial perception tasks. Each adapter standardizes input preprocessing and output decoding, returning typed geometric containers defined in [`spatialhub.structures`](../structures/poses_and_cameras.md).
 
+!!! note "Reference Implementation Status"
+    Adapters in `spatialhub.models`, export utilities in `tools/export/`, and benchmark/parity scripts in `tools/benchmark/` are reference implementations updated on demand. Unlike `spatialhub.core`, `spatialhub.structures`, and `spatialhub.utils`, they may lag recent `core` GPU runtime features and are not rewritten on every `core` change.
+
 ---
 
 ## Adapter Catalog
@@ -23,7 +26,7 @@ SpatialHub provides ONNX Runtime inference adapters for deep vision architecture
 Adapters configure hardware execution through the `providers` parameter, accepting shorthand strings, ONNX Runtime execution provider names, or custom configuration options:
 
 ```python
-# Automatic hardware selection (CUDA/TensorRT/ROCm/DirectML with CPU fallback)
+# Automatic hardware selection (CUDA / TensorRT with CPU fallback)
 model = DepthAnything3()
 
 # Convenience shorthands
@@ -76,7 +79,7 @@ Every adapter maps raw neural network output tensors directly into typed datacla
 - Dense and global semantic descriptors map to [`FeatureEmbedding`](../structures/perception_primitives.md#featureembedding).
 - Rigid 3D camera-space poses map to [`ObjectPose6D`](../structures/poses_and_cameras.md#objectpose6d).
 
-Downstream utilities in `spatialhub.utils` operate on these structures without format conversion.
+Downstream utilities in `spatialhub.utils` operate on the raw NumPy arrays inside these structures (call `.cpu()` first if fields are backed by `DeviceTensor`).
 
 ---
 

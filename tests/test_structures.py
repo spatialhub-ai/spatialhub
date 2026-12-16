@@ -712,3 +712,57 @@ class TestStructuresDeviceTensor:
         assert dm_slice.depth.device == "cuda"
         assert dm_slice.depth.shape == (1, 8, 8)
         np.testing.assert_allclose(dm_slice.cpu().depth, depth_arr[1:2])
+
+    def test_remaining_structures_accept_device_tensor(self) -> None:
+        def _dt(arr: np.ndarray) -> DeviceTensor:
+            return DeviceTensor.from_ortvalue(ort.OrtValue.ortvalue_from_numpy(arr, "cpu", 0))
+
+        k_mat = np.eye(3, dtype=np.float32)
+        cam_k = CameraIntrinsics(matrix=_dt(k_mat))
+        assert isinstance(cam_k.matrix, DeviceTensor)
+        assert cam_k.matrix.shape == (1, 3, 3)
+        np.testing.assert_allclose(cam_k.cpu().matrix, k_mat[None])
+
+        ext_mat = np.eye(4, dtype=np.float32)
+        cam_ext = CameraExtrinsics(matrix=_dt(ext_mat))
+        assert isinstance(cam_ext.matrix, DeviceTensor)
+        np.testing.assert_allclose(cam_ext.cpu().matrix, ext_mat[None])
+
+        bbox = BoundingBox3D(corners=_dt(extents_to_corners([1.0, 2.0, 3.0])))
+        assert isinstance(bbox.corners, DeviceTensor)
+        assert bbox.corners.shape == (1, 8, 3)
+        assert isinstance(bbox.cpu().corners, np.ndarray)
+
+        matches = KeypointMatches(
+            keypoints_a=_dt(np.zeros((5, 2), dtype=np.float32)),
+            keypoints_b=_dt(np.ones((5, 2), dtype=np.float32)),
+            confidence=_dt(np.full((5,), 0.8, dtype=np.float32)),
+        )[:2].cpu()
+        assert matches.keypoints_a.shape == (2, 2)
+        assert matches.confidence.shape == (2,)
+
+        poses = ObjectPose6D(
+            pose=_dt(np.repeat(np.eye(4, dtype=np.float32)[None], 3, axis=0)),
+            scores=_dt(np.array([0.9, 0.8, 0.7], dtype=np.float32)),
+            ids=_dt(np.array([10, 20, 30], dtype=np.int64)),
+            names=["a", "b", "c"],
+        )[1].cpu()
+        assert poses.pose.shape == (1, 4, 4)
+        assert poses.scores is not None and poses.scores[0] == pytest.approx(0.8)
+        assert poses.ids is not None and poses.ids[0] == 20
+
+        dense_emb = FeatureEmbedding(
+            features=_dt(np.ones((2, 4, 4, 8), dtype=np.float32)),
+            embedding_type="dense",
+            l2_normalized=True,
+        )[0].cpu()
+        assert dense_emb.features.shape == (1, 4, 4, 8)
+
+        buffers = ImageBuffers(
+            rgba=_dt(np.zeros((2, 8, 8, 4), dtype=np.uint8)),
+            depth=_dt(np.ones((2, 8, 8), dtype=np.float32)),
+            mask=_dt(np.ones((2, 8, 8), dtype=bool)),
+        )[1:].cpu()
+        assert buffers.rgba is not None and buffers.rgba.shape == (1, 8, 8, 4)
+        assert buffers.depth is not None and buffers.depth.shape == (1, 8, 8)
+        assert buffers.mask is not None and buffers.mask.shape == (1, 8, 8)

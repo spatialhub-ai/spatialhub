@@ -3,9 +3,8 @@
 from __future__ import annotations
 
 import logging
-import math
 import time
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 import pytest
 
@@ -13,6 +12,7 @@ from spatialhub.utils.profiling import (
     BenchmarkStats,
     HierarchicalProfiler,
     ProfileNode,
+    get_cuda_driver,
     Timer,
     benchmark_callable,
     format_benchmark_table,
@@ -478,3 +478,25 @@ class TestFormatBenchmarkTable:
         """Test custom throughput unit header."""
         table = format_benchmark_table(sample_stats, throughput_unit="pairs/s")
         assert "Throughput (pairs/s)" in table
+
+    def test_tensorrt_device_triggers_cuda_sync_and_vram(self):
+        """Test TensorRT device label enables CUDA synchronization and VRAM checks."""
+        from spatialhub.utils.profiling import GPUMemoryInfo, benchmark_callable
+
+        calls: list[str] = []
+        assert callable(get_cuda_driver)
+        vram_sample = GPUMemoryInfo(used_mb=100.0, total_mb=8192.0, free_mb=8092.0)
+        with (
+            patch("spatialhub.utils.profiling.get_cuda_sync_fn", return_value=lambda: calls.append("sync")),
+            patch("spatialhub.utils.profiling.get_gpu_vram_mb", return_value=vram_sample) as mock_vram,
+        ):
+            stats = benchmark_callable(
+                lambda: None,
+                name="TRT",
+                device="TensorRT",
+                num_warmup=1,
+                num_iters=2,
+            )
+        assert stats.device == "TensorRT"
+        assert len(calls) > 0
+        assert mock_vram.call_count == 2

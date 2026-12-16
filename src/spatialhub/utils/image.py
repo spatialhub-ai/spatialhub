@@ -108,7 +108,7 @@ def save_image(
     if channels not in _CHANNELS_TO_COLOR_MODE:
         raise ValueError(f"Unsupported number of image channels: {channels}")
 
-    if mode is None:
+    if mode is None or (channels == 1 and mode == "RGB"):
         encoded = out_arr
     else:
         dst_format = _COLOR_MODE_TO_STORAGE_MODE[mode]

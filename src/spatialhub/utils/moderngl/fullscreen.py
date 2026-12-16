@@ -55,7 +55,7 @@ class FullscreenRenderer:
         self,
         program: moderngl.Program,
         vbo: moderngl.Buffer | None = None,
-        attributes: list[str] = ["in_position"],
+        attributes: list[str] | None = None,
     ) -> moderngl.VertexArray:
         """Create a vertex array object linking a quad buffer to a program.
 
@@ -67,8 +67,9 @@ class FullscreenRenderer:
         Returns:
             Vertex array object instance.
         """
+        attrs = ["in_position"] if attributes is None else attributes
         target_vbo = vbo if vbo is not None else self._quad_vbo
-        return self.ctx.vertex_array(program, [(target_vbo, "2f", *attributes)])
+        return self.ctx.vertex_array(program, [(target_vbo, "2f", *attrs)])
 
     def _get_vao(self, prog: moderngl.Program) -> moderngl.VertexArray:
         """Retrieve or create a cached vertex array object for the given program."""
@@ -132,6 +133,8 @@ class FullscreenRenderer:
     def swap_buffers(self) -> None:
         """Swap input and output textures for sequential multi-pass processing."""
         self._tex_in, self._tex_out = self._tex_out, self._tex_in
+        if self._fbo is not None:
+            self._fbo.release()
         self._fbo = self.ctx.framebuffer(color_attachments=[self._tex_out])
 
     def to_numpy(self) -> np.ndarray:

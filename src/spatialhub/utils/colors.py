@@ -188,5 +188,8 @@ def to_color(
 
 
 __all__ = [
+    "resolve_colormap",
     "to_color",
+    "validate_color",
+    "validate_color_mode",
 ]

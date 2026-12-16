@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
 import numpy as np
 
-from spatialhub.core.tensor import DeviceTensor
+if TYPE_CHECKING:
+    from spatialhub.core.tensor import DeviceTensor
 
 
 def validate_array(
@@ -35,8 +38,13 @@ def validate_array(
             raise ValueError(f"{name} is required and cannot be None")
         return
 
-    if not isinstance(arr, (np.ndarray, DeviceTensor)):
-        raise TypeError(f"{name} must be a numpy.ndarray or DeviceTensor, got {type(arr).__name__}")
+    if not isinstance(arr, np.ndarray):
+        try:
+            from spatialhub.core.tensor import DeviceTensor
+        except ImportError as exc:
+            raise TypeError(f"{name} must be a numpy.ndarray, got {type(arr).__name__}") from exc
+        if not isinstance(arr, DeviceTensor):
+            raise TypeError(f"{name} must be a numpy.ndarray or DeviceTensor, got {type(arr).__name__}")
 
     if dtype is not None:
         expected_types = dtype if isinstance(dtype, tuple) else (dtype,)

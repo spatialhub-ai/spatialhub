@@ -95,6 +95,14 @@ class TestSaveImage:
         with pytest.raises(ValueError, match="Unsupported number of image channels"):
             save_image(np.zeros((32, 32, 5), dtype=np.uint8), tmp_path / "out.png")
 
+    def test_save_single_channel_with_default_mode(self, tmp_path: Path) -> None:
+        gray = np.full((16, 16, 1), 128, dtype=np.uint8)
+        target = tmp_path / "gray.png"
+        save_image(gray, target)
+        loaded = load_image(target, color_mode="GRAY")
+        assert loaded.shape == (16, 16)
+        assert loaded[8, 8] == 128
+
 
 class TestScaleDepth:
     """Test suite for scale_depth."""

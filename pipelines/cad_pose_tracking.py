@@ -12,7 +12,12 @@ from pathlib import Path
 
 import cv2
 import numpy as np
-from tqdm import tqdm
+
+try:
+    from tqdm import tqdm
+except ImportError:
+    def tqdm(iterable, **kwargs):
+        return iterable
 
 from spatialhub import (
     CNOS,

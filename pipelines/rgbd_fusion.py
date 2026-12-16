@@ -248,7 +248,6 @@ def main() -> None:
 
     rot_angle_est = float(np.arccos(np.clip((np.trace(rot_est) - 1.0) / 2.0, -1.0, 1.0)) * 180.0 / np.pi)
     baseline_est_m = float(np.linalg.norm(trans_est))
-    trans_unit_est = trans_est / max(baseline_est_m, 1e-7)
     inlier_cnt = int(np.count_nonzero(inlier_mask))
 
     # measure reprojection error across inliers in viewpoint B

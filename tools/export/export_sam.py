@@ -309,7 +309,7 @@ def main() -> None:
     )
     parser.add_argument(
         "--return-single-mask",
-        action="store_true",
+        action=argparse.BooleanOptionalAction,
         default=True,
         help="Output only the best mask proposal (default: True).",
     )

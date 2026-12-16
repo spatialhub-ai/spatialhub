@@ -245,9 +245,9 @@ def resolve_onnx_models(custom_dir: str | Path | None = None) -> tuple[Path, Pat
             score_path = candidate_score
 
     if refine_path is None:
-        refine_path = resolve_model_path("foundationpose", "refine_net.onnx")
+        refine_path = resolve_model_path(repo_id="SpatialHub/foundationpose", filename="refine_net.onnx")
     if score_path is None:
-        score_path = resolve_model_path("foundationpose", "score_net.onnx")
+        score_path = resolve_model_path(repo_id="SpatialHub/foundationpose", filename="score_net.onnx")
 
     return refine_path, score_path
 

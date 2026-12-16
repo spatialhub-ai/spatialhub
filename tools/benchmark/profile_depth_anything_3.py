@@ -22,11 +22,9 @@ if str(BENCHMARK_DIR) not in sys.path:
     sys.path.insert(0, str(BENCHMARK_DIR))
 
 from spatialhub.core.runtime import resolve_model_path
+from spatialhub.core.tensor import as_numpy
 from spatialhub.models.depth_anything_3.adapter import DepthAnything3Adapter
-from spatialhub.models.depth_anything_3.utils import (
-    align_nested_depth_np,
-    process_mono_sky_estimation_np,
-)
+from spatialhub.models.depth_anything_3.utils import align_nested_depth_np
 from spatialhub.utils.profiling import (
     BenchmarkStats,
     benchmark_callable,
@@ -203,9 +201,9 @@ def profile_pipeline_stages(
 
     np_inputs = adapter._preprocess(images=images, extrinsics=extrinsics, intrinsics=intrinsics)
 
-    if len(adapter.ort_sessions) == 1:
+    if len(adapter.runners) == 1:
         inference_stats = benchmark_callable(
-            lambda: adapter._run_inference(adapter.ort_sessions[0], np_inputs),
+            lambda: adapter._run_inference(adapter.runners[0], np_inputs),
             name="Inference",
             device=device_label,
             num_warmup=warmup,
@@ -213,8 +211,8 @@ def profile_pipeline_stages(
         )
     else:
         def dual_session_inference():
-            adapter._run_inference(adapter.ort_sessions[0], np_inputs)
-            adapter._run_inference(adapter.ort_sessions[1], np_inputs)
+            adapter._run_inference(adapter.runners[0], np_inputs)
+            adapter._run_inference(adapter.runners[1], np_inputs)
 
         inference_stats = benchmark_callable(
             dual_session_inference,
@@ -224,8 +222,8 @@ def profile_pipeline_stages(
             num_iters=iterations,
         )
 
-    if len(adapter.ort_sessions) == 1:
-        raw_output = adapter._run_inference(adapter.ort_sessions[0], np_inputs)
+    if len(adapter.runners) == 1:
+        raw_output = adapter._run_inference(adapter.runners[0], np_inputs)
 
         def postprocess_pass():
             depth, conf, sky, pred_ext, pred_int = adapter._extract_outputs(raw_output)
@@ -239,8 +237,8 @@ def profile_pipeline_stages(
             num_iters=iterations,
         )
     else:
-        raw_main = adapter._run_inference(adapter.ort_sessions[0], np_inputs)
-        raw_metric = adapter._run_inference(adapter.ort_sessions[1], np_inputs)
+        raw_main = adapter._run_inference(adapter.runners[0], np_inputs)
+        raw_metric = adapter._run_inference(adapter.runners[1], np_inputs)
 
         def postprocess_nested_pass():
             main_depth, main_conf, _, pred_ext, pred_int = adapter._extract_outputs(raw_main)
@@ -251,7 +249,11 @@ def profile_pipeline_stages(
                 else pred_int
             )
             depth, scale = align_nested_depth_np(
-                main_depth, main_conf, metric_depth, metric_sky, nested_intrinsics
+                as_numpy(main_depth),
+                as_numpy(main_conf),
+                as_numpy(metric_depth),
+                metric_sky,
+                nested_intrinsics,
             )
             if pred_ext is not None:
                 pred_ext[:, :3, 3] *= scale

@@ -195,7 +195,7 @@ def run_benchmark_suite(
         out_path.parent.mkdir(parents=True, exist_ok=True)
 
     for var in variants:
-        hub_name = MODEL_REGISTRY[var].get("repo_name", f"dinov2_{var}")
+        hub_name = f"dinov2_{var}"
 
         for prov_spec, dev_label in providers:
             logger.info("Profiling %s on %s (input: %dx%d)...", hub_name, dev_label, w, h)

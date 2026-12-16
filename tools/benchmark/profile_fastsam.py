@@ -226,7 +226,7 @@ def run_benchmark_suite(
         out_path.parent.mkdir(parents=True, exist_ok=True)
 
     for var in variants:
-        model_name = MODEL_REGISTRY[var].get("name", f"FastSAM-{var}")
+        model_name = f"FastSAM-{var}"
 
         for prov_spec, dev_label in providers:
             logger.info("Profiling %s on %s (input: %dx%d, imgsz: %d)...", model_name, dev_label, w, h, imgsz)

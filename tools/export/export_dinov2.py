@@ -27,7 +27,7 @@ EXPORT_TOOLS_DIR = Path(__file__).resolve().parent
 if str(EXPORT_TOOLS_DIR) not in sys.path:
     sys.path.insert(0, str(EXPORT_TOOLS_DIR))
 
-from utils import check_onnx, convert_to_external_data
+from utils import check_onnx, convert_to_external_data, convert_to_fp16
 
 logging.basicConfig(level=logging.INFO, format="%(levelname)s: %(message)s")
 logger = logging.getLogger(__name__)
@@ -121,8 +121,12 @@ def export_onnx(
     width: int = 224,
     height: int = 224,
     opset: int = 17,
+    batch_size: int = 1,
+    dynamic: bool = True,
+    fp16: bool = False,
+    keep_io_types: bool = False,
 ) -> Path:
-    """Export DINOv2 model graph to ONNX format with dynamic batch dimension.
+    """Export DINOv2 model graph to ONNX format.
 
     Args:
         model: PyTorch DINOv2 model instance.
@@ -130,6 +134,10 @@ def export_onnx(
         width: Input image width in pixels (must be a multiple of 14).
         height: Input image height in pixels (must be a multiple of 14).
         opset: ONNX operator set version (default: 17).
+        batch_size: Static batch size when exporting without dynamic axes.
+        dynamic: Whether to export dynamic batch axes.
+        fp16: Whether to convert the exported ONNX model to FP16.
+        keep_io_types: Whether to retain FP32 input/output types in FP16 mode.
 
     Returns:
         Path: Path to exported ONNX model file.
@@ -138,14 +146,26 @@ def export_onnx(
     output_path = Path(output_path)
     output_path.parent.mkdir(parents=True, exist_ok=True)
 
-    dummy_input = torch.randn(1, 3, height, width, dtype=torch.float32, device=DEVICE)
+    dummy_input = torch.randn(batch_size, 3, height, width, dtype=torch.float32, device=DEVICE)
 
-    dynamic_axes = {
-        "image": {0: "batch_size"},
-        "cls_token": {0: "batch_size"},
-    }
+    dynamic_axes = (
+        {
+            "image": {0: "batch_size"},
+            "cls_token": {0: "batch_size"},
+        }
+        if dynamic
+        else None
+    )
 
-    logger.info("Exporting ONNX graph (opset %d, shape %dx%d) -> %s...", opset, width, height, output_path)
+    logger.info(
+        "Exporting ONNX graph (opset %d, shape %dx%dx%d, dynamic=%s) -> %s...",
+        opset,
+        batch_size,
+        width,
+        height,
+        dynamic,
+        output_path,
+    )
     with torch.no_grad():
         torch.onnx.export(
             model,
@@ -158,6 +178,8 @@ def export_onnx(
         )
 
     convert_to_external_data(output_path)
+    if fp16:
+        convert_to_fp16(output_path, keep_io_types=keep_io_types)
 
     logger.info("ONNX export completed: %s", output_path)
     return output_path
@@ -210,6 +232,27 @@ def main() -> None:
         default=17,
         help="ONNX operator set version (default: 17).",
     )
+    parser.add_argument(
+        "--batch-size",
+        type=int,
+        default=1,
+        help="Batch size used for tracing and static export (default: 1).",
+    )
+    parser.add_argument(
+        "--static",
+        action="store_true",
+        help="Export with fixed static input shapes instead of dynamic batch axes.",
+    )
+    parser.add_argument(
+        "--fp16",
+        action="store_true",
+        help="Convert exported ONNX weights and graph to FP16.",
+    )
+    parser.add_argument(
+        "--keep-io-types",
+        action="store_true",
+        help="Retain FP32 input/output types when --fp16 is enabled.",
+    )
     args = parser.parse_args()
 
     width = args.image_size if args.image_size is not None else args.width
@@ -231,6 +274,10 @@ def main() -> None:
             width=width,
             height=height,
             opset=args.opset,
+            batch_size=args.batch_size,
+            dynamic=not args.static,
+            fp16=args.fp16,
+            keep_io_types=args.keep_io_types,
         )
         check_onnx(exported_file)
 

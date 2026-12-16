@@ -44,7 +44,7 @@ MODEL_REGISTRY: dict[str, dict[str, Any]] = {
         "name": "FoundationPose",
         "refine_filename": "refine_net.onnx",
         "score_filename": "score_net.onnx",
-        "repo_id": "SpatialHub/foundationpose-onnx",
+        "repo_id": "SpatialHub/foundationpose",
     },
 }
 

@@ -312,7 +312,7 @@ def evaluate_single_parity(
             images=images,
             extrinsics=eval_ext_input,
             intrinsics=eval_int_input,
-        )
+        ).cpu()
 
     ort_depth = ort_result.depth
     ort_conf = ort_result.confidence

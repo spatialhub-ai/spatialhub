@@ -43,7 +43,7 @@ if str(EXPORT_TOOLS_DIR) not in sys.path:
     sys.path.insert(0, str(EXPORT_TOOLS_DIR))
 
 from depth_anything_3.api import DepthAnything3
-from utils import check_onnx, convert_to_external_data
+from utils import check_onnx, convert_to_external_data, convert_to_fp16
 
 logging.basicConfig(level=logging.INFO, format="%(levelname)s: %(message)s")
 logger = logging.getLogger(__name__)
@@ -194,8 +194,11 @@ def export_onnx(
     height: int = 504,
     opset: int = 18,
     num_views: int = 2,
+    dynamic: bool = True,
+    fp16: bool = False,
+    keep_io_types: bool = False,
 ) -> Path:
-    """Export DepthAnything3 model graph to ONNX format with dynamic spatial and view dimensions.
+    """Export DepthAnything3 model graph to ONNX format.
 
     Args:
         model: DepthAnything3 model instance.
@@ -203,7 +206,10 @@ def export_onnx(
         width: Input image width in pixels (must be a multiple of 14).
         height: Input image height in pixels (must be a multiple of 14).
         opset: ONNX operator set version (default: 18).
-        num_views: Number of dummy views for tracing graph execution.
+        num_views: Number of views for tracing and static export.
+        dynamic: Whether to export dynamic view and spatial axes.
+        fp16: Whether to convert the exported ONNX model to FP16.
+        keep_io_types: Whether to retain FP32 input/output types in FP16 mode.
 
     Returns:
         Path: Path to exported ONNX model file.
@@ -229,18 +235,30 @@ def export_onnx(
     input_names = ["image", "extrinsics_in", "intrinsics_in"]
     output_names = ["depth", "depth_conf", "sky", "extrinsics_out", "intrinsics_out"]
 
-    dynamic_axes = {
-        "image": {1: "num_views", 3: "height", 4: "width"},
-        "extrinsics_in": {1: "num_views"},
-        "intrinsics_in": {1: "num_views"},
-        "depth": {1: "num_views"},
-        "depth_conf": {1: "num_views"},
-        "sky": {1: "num_views"},
-        "extrinsics_out": {1: "num_views"},
-        "intrinsics_out": {1: "num_views"},
-    }
+    dynamic_axes = (
+        {
+            "image": {1: "num_views", 3: "height", 4: "width"},
+            "extrinsics_in": {1: "num_views"},
+            "intrinsics_in": {1: "num_views"},
+            "depth": {1: "num_views"},
+            "depth_conf": {1: "num_views"},
+            "sky": {1: "num_views"},
+            "extrinsics_out": {1: "num_views"},
+            "intrinsics_out": {1: "num_views"},
+        }
+        if dynamic
+        else None
+    )
 
-    logger.info("Exporting ONNX graph (opset %d, shape %dx%d) -> %s...", opset, width, height, output_path)
+    logger.info(
+        "Exporting ONNX graph (opset %d, shape %dx%d, N=%d, dynamic=%s) -> %s...",
+        opset,
+        width,
+        height,
+        num_views,
+        dynamic,
+        output_path,
+    )
     with torch.no_grad():
         torch.onnx.export(
             wrapped_model,
@@ -253,6 +271,8 @@ def export_onnx(
         )
 
     convert_to_external_data(output_path)
+    if fp16:
+        convert_to_fp16(output_path, keep_io_types=keep_io_types)
 
     logger.info("DepthAnything3 ONNX export completed successfully: %s", output_path)
     return output_path
@@ -299,10 +319,32 @@ def main() -> None:
         default=18,
         help="ONNX operator set version (default: 18).",
     )
+    parser.add_argument(
+        "--num-views",
+        type=int,
+        default=None,
+        help="Number of input views for tracing/static export (default: 1 if --static else 2).",
+    )
+    parser.add_argument(
+        "--static",
+        action="store_true",
+        help="Export with fixed static input shapes instead of dynamic axes.",
+    )
+    parser.add_argument(
+        "--fp16",
+        action="store_true",
+        help="Convert exported ONNX weights and graph to FP16.",
+    )
+    parser.add_argument(
+        "--keep-io-types",
+        action="store_true",
+        help="Retain FP32 input/output types when --fp16 is enabled.",
+    )
     args = parser.parse_args()
 
     validate_dimensions(args.width, args.height)
     output_dir = Path(args.output_folder)
+    num_views = args.num_views if args.num_views is not None else (1 if args.static else 2)
 
     variants_to_export = list(MODEL_REGISTRY.keys()) if args.variant == "all" else [args.variant]
 
@@ -319,6 +361,10 @@ def main() -> None:
             width=args.width,
             height=args.height,
             opset=args.opset,
+            num_views=num_views,
+            dynamic=not args.static,
+            fp16=args.fp16,
+            keep_io_types=args.keep_io_types,
         )
         check_onnx(exported_file)
 

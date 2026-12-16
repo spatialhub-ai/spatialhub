@@ -277,7 +277,7 @@ def run_benchmark_suite(
         out_path.parent.mkdir(parents=True, exist_ok=True)
 
     for var in variants:
-        model_name = MODEL_REGISTRY[var].get("name", f"SAM {var}")
+        model_name = f"SAM {var}"
 
         for prov_spec, dev_label in providers:
             logger.info("Profiling %s on %s (input: %dx%d, target_size: %d, grid: %dx%d)...",

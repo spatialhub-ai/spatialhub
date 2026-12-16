@@ -28,7 +28,7 @@ EXPORT_TOOLS_DIR = Path(__file__).resolve().parent
 if str(EXPORT_TOOLS_DIR) not in sys.path:
     sys.path.insert(0, str(EXPORT_TOOLS_DIR))
 
-from utils import check_onnx, convert_to_external_data, download_file
+from utils import check_onnx, convert_to_external_data, convert_to_fp16, download_file
 
 logging.basicConfig(level=logging.INFO, format="%(levelname)s: %(message)s")
 logger = logging.getLogger(__name__)
@@ -97,6 +97,8 @@ def export_fastsam_variant(
     imgsz: int = 640,
     opset: int = 17,
     dynamic: bool = True,
+    fp16: bool = False,
+    keep_io_types: bool = False,
 ) -> Path:
     """Export FastSAM variant to ONNX format.
 
@@ -107,6 +109,8 @@ def export_fastsam_variant(
         imgsz: Input image spatial dimension.
         opset: ONNX operator set version.
         dynamic: Whether to export dynamic batch size axes.
+        fp16: Whether to convert the exported ONNX model to FP16.
+        keep_io_types: Whether to retain FP32 input/output types in FP16 mode.
 
     Returns:
         Path: Path to exported ONNX model file.
@@ -145,6 +149,8 @@ def export_fastsam_variant(
         shutil.move(str(exported_path), str(dest_path))
 
     convert_to_external_data(dest_path)
+    if fp16:
+        convert_to_fp16(dest_path, keep_io_types=keep_io_types)
     check_onnx(str(dest_path))
 
     logger.info("FastSAM ONNX export complete: %s", dest_path)
@@ -187,10 +193,19 @@ def main() -> None:
         help="ONNX operator set version (default: 17).",
     )
     parser.add_argument(
-        "--dynamic",
+        "--static",
         action="store_true",
-        default=True,
-        help="Export with dynamic axes for batch dimension (default: True).",
+        help="Export with fixed static input shapes instead of dynamic axes.",
+    )
+    parser.add_argument(
+        "--fp16",
+        action="store_true",
+        help="Convert exported ONNX weights and graph to FP16.",
+    )
+    parser.add_argument(
+        "--keep-io-types",
+        action="store_true",
+        help="Retain FP32 input/output types when --fp16 is enabled.",
     )
     args = parser.parse_args()
 
@@ -204,7 +219,9 @@ def main() -> None:
             checkpoint=args.checkpoint,
             imgsz=args.imgsz,
             opset=args.opset,
-            dynamic=args.dynamic,
+            dynamic=not args.static,
+            fp16=args.fp16,
+            keep_io_types=args.keep_io_types,
         )
 
     logger.info("All requested FastSAM models exported successfully.")

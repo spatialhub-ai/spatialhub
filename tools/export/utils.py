@@ -20,6 +20,7 @@ __all__ = [
     "download_file",
     "check_onnx",
     "convert_to_external_data",
+    "convert_to_fp16",
 ]
 
 
@@ -236,4 +237,69 @@ def convert_to_external_data(
                 old_path.unlink(missing_ok=True)
 
     logger.info("Consolidation complete: %s and %s", save_path.name, data_filename)
+    return save_path
+
+
+def convert_to_fp16(
+    onnx_path: str | Path,
+    output_path: str | Path | None = None,
+    *,
+    keep_io_types: bool = False,
+) -> Path:
+    """Convert an ONNX model graph and weights from FP32 to FP16.
+
+    Args:
+        onnx_path: Path to the source FP32 .onnx model file.
+        output_path: Optional destination path. Overwrites ``onnx_path`` if omitted.
+        keep_io_types: If True, retain FP32 graph input and output types with Cast nodes.
+
+    Returns:
+        Path: Path to the saved FP16 ONNX model file.
+    """
+    from onnxruntime.transformers import float16
+    from onnxruntime.transformers.onnx_model import OnnxModel
+
+    model_path = Path(onnx_path)
+    save_path = Path(output_path) if output_path else model_path
+    save_path.parent.mkdir(parents=True, exist_ok=True)
+
+    logger.info("Converting ONNX graph to FP16 (keep_io_types=%s): %s...", keep_io_types, model_path)
+    model = onnx.load(str(model_path), load_external_data=True)
+    try:
+        fp16_model = float16.convert_float_to_float16(
+            model,
+            keep_io_types=keep_io_types,
+            disable_shape_infer=False,
+        )
+    except Exception as exc:
+        logger.warning("FP16 shape inference failed (%s); retrying with disable_shape_infer=True.", exc)
+        fp16_model = float16.convert_float_to_float16(
+            model,
+            keep_io_types=keep_io_types,
+            disable_shape_infer=True,
+        )
+
+    onnx_wrapper = OnnxModel(fp16_model)
+    onnx_wrapper.topological_sort()
+    fp16_model = onnx_wrapper.model
+
+    stale_data = save_path.with_name(f"{save_path.name}.data")
+    if save_path == model_path and stale_data.exists():
+        stale_data.unlink(missing_ok=True)
+
+    # Protobuf hard limit is 2 GB; spill large FP16 graphs to consolidated external data.
+    two_gb = 2 * 1024**3
+    if fp16_model.ByteSize() >= two_gb:
+        data_filename = f"{save_path.name}.data"
+        onnx.save_model(
+            fp16_model,
+            str(save_path),
+            save_as_external_data=True,
+            all_tensors_to_one_file=True,
+            location=data_filename,
+            size_threshold=1024,
+        )
+    else:
+        onnx.save_model(fp16_model, str(save_path))
+    logger.info("FP16 conversion complete: %s", save_path)
     return save_path

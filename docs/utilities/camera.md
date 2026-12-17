@@ -395,8 +395,8 @@ def sample_icosphere_poses(
 
 | Argument | Type | Description |
 | :--- | :--- | :--- |
-| `subdivisions` | `int \| None` | Number of recursive triangle subdivisions ($\ge 0$). Resulting view count is $V = 10 \cdot 4^{\text{subdivisions}} + 2$. Defaults to `1` (`42` views) when both `subdivisions` and `min_n_views` are `None`. |
-| `min_n_views` | `int \| None` | Optional minimum viewpoint count used to pick the smallest subdivision level when `subdivisions` is `None`. |
+| `subdivisions` | `int | None` | Number of recursive triangle subdivisions ($\ge 0$). Resulting view count is $V = 10 \cdot 4^{\text{subdivisions}} + 2$. Defaults to `1` (`42` views) when both `subdivisions` and `min_n_views` are `None`. |
+| `min_n_views` | `int | None` | Optional minimum viewpoint count used to pick the smallest subdivision level when `subdivisions` is `None`. |
 | `radius` | `float` | Orbit distance in meters. Default: `1.0`. |
 
 #### Outputs

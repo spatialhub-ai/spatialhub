@@ -1,6 +1,6 @@
 <div align="center">
   <img src="https://raw.githubusercontent.com/spatialhub-ai/spatialhub/main/docs/assets/logo.svg" alt="SpatialHub Logo" width="340" />
-  <p><strong>Zero-PyTorch Python library for composing deep vision models and geometric algorithms into spatial perception pipelines.</strong></p>
+  <p><strong>A spatial perception library for building your own 3D systems—running models without extra memory copies, sharing common spatial data types, and computing 3D geometry with minimal dependencies.</strong></p>
 
   [![PyPI version](https://badge.fury.io/py/spatialhub.svg)](https://badge.fury.io/py/spatialhub)
   [![Documentation](https://img.shields.io/badge/docs-spatialhub--ai.github.io-blue)](https://spatialhub-ai.github.io/spatialhub/)
@@ -10,40 +10,24 @@
 
 ---
 
-## Architecture
+## Overview
 
-SpatialHub pairs GPU-resident `core` ONNX runtime primitives with standardized NumPy spatial contracts and hardware OpenGL rendering:
+Building 3D perception systems usually means writing custom glue between model sessions, image preprocessing, coordinate conventions, and 3D geometry solvers. SpatialHub separates these responsibilities into standalone modules so multi-stage models can share memory without extra copies, exchange consistent batch-first data types, and hand off cleanly to CPU geometry or OpenGL rendering when needed.
+
+| Layer | Module | Role | Documentation |
+| :--- | :--- | :--- | :--- |
+| **Core GPU Runtime** | `spatialhub.core` | Keep ONNX inference, `uint8` preprocessing, ROI cropping, buffer pooling, 2D intrinsics/coordinate tracking, depth unprojection, and GL uploads in GPU VRAM | [Core Docs](https://spatialhub-ai.github.io/spatialhub/core/overview/) |
+| **Spatial Data Structures** | `spatialhub.structures` | Validate $(N, \dots)$ perception outputs across NumPy and GPU `DeviceTensor` arrays with batch slicing, OpenCV camera coordinates, and `.cpu()` readback | [Structures Docs](https://spatialhub-ai.github.io/spatialhub/structures/poses_and_cameras/) |
+| **Geometry & Vision Utils** | `spatialhub.utils` | Provide stateless NumPy/OpenCV functions for projection, $\mathrm{SE}(3)$ transforms, PnP/epipolar solvers, CAD mesh prep, and 2D/3D visualization | [Utilities Docs](https://spatialhub-ai.github.io/spatialhub/utilities/camera/) |
+| **OpenGL Rendering** | `spatialhub.utils.moderngl` | Run offscreen EGL/OSMesa/WGL contexts, instanced multi-view CAD atlas rasterization, and ping-pong GLSL shader passes | [Rendering Docs](https://spatialhub-ai.github.io/spatialhub/rendering/headless/) |
 
 ![SpatialHub Architecture](https://raw.githubusercontent.com/spatialhub-ai/spatialhub/main/docs/assets/arch_concept4_dataflow.svg)
-
-* **Input Ingestion**: Ingests raw RGB images, sequential video frames, pinhole camera intrinsics ($K \in \mathbb{R}^{3 \times 3}$), depth maps, and 3D CAD meshes (`.ply`, `.obj`, `.stl`).
-* **Zero-PyTorch Inference**: Self-contained ONNX Runtime execution (`CUDAExecutionProvider`, `TensorrtExecutionProvider`, `CPUExecutionProvider`). Pretrained ONNX graphs are resolved locally or cached from Hugging Face Hub on first run.
-* **Core GPU Runtime**: `DeviceTensor`, `IOBindingRunner`, `TensorPool`, `ImagePreprocessor`, `RoiBatcher`, `Transform2D`, and `DepthUnprojector` keep multi-stage ONNX pipelines in GPU VRAM without PyTorch.
-* **Standardized Data Contracts**: Validated dataclasses in `spatialhub.structures` accept both NumPy arrays and GPU `DeviceTensor`s (with `.cpu()` materialization), automatic leading batch promotion $(N, \dots)$, synchronized slicing, and the OpenCV camera coordinate standard ($+X$ right, $+Y$ down, $+Z$ forward).
-* **Geometry, Rendering & Interop**: Offscreen ModernGL rasterization and shaders alongside interactive `glfw` visualization, optional `CudaGLBuffer` / `CudaGLTexture` interop, $\mathrm{SE}(3)$ transformation algebra, and 3D overlays.
-* **Downstream Pipelines**: Compose custom multi-stage pipelines for real-time point-cloud streaming, 6D object pose tracking, zero-shot CAD detection, and dense 3D reconstruction.
-
-> **Maintenance Tier:** `spatialhub.core`, `spatialhub.structures`, `spatialhub.utils`, `spatialhub.utils.moderngl`, and `core`-based pipelines (`monocular_pointcloud_stream.py`) are actively maintained and kept in sync. Model adapters (`spatialhub.models`), `tools/export/`, and `tools/benchmark/` are reference implementations updated on demand and may lag recent `core` changes.
-
----
-
-## Supported Models
-
-| Model Architecture | Vision Task | Returned Dataclass | Documentation |
-| :--- | :--- | :--- | :--- |
-| **FoundationPose** | 6D Object Pose Estimation & Tracking | [`ObjectPose6D`](https://spatialhub-ai.github.io/spatialhub/structures/poses_and_cameras/#objectpose6d) | [Docs](https://spatialhub-ai.github.io/spatialhub/models/foundationpose/) • [README](src/spatialhub/models/foundationpose/README.md) |
-| **EfficientLoFTR** | Semi-Dense Feature Matching | [`KeypointMatches`](https://spatialhub-ai.github.io/spatialhub/structures/perception_primitives/#keypointmatches) | [Docs](https://spatialhub-ai.github.io/spatialhub/models/eloftr/) • [README](src/spatialhub/models/efficient_loftr/README.md) |
-| **Depth Anything 3** | Monocular & Multi-View Depth | [`DepthMap`](https://spatialhub-ai.github.io/spatialhub/structures/scene_and_bounds/#depthmap) | [Docs](https://spatialhub-ai.github.io/spatialhub/models/depthanything3/) • [README](src/spatialhub/models/depth_anything_3/README.md) |
-| **DINOv2** | Visual Feature Extraction | [`FeatureEmbedding`](https://spatialhub-ai.github.io/spatialhub/structures/perception_primitives/#featureembedding) | [Docs](https://spatialhub-ai.github.io/spatialhub/models/dinov2/) • [README](src/spatialhub/models/dinov2/README.md) |
-| **FastSAM** | Real-Time Proposal Segmentation | [`InstanceSegmentation`](https://spatialhub-ai.github.io/spatialhub/structures/perception_primitives/#instancesegmentation) | [Docs](https://spatialhub-ai.github.io/spatialhub/models/fastsam/) • [README](src/spatialhub/models/fastsam/README.md) |
-| **SAM** | Automatic Mask Generation (AMG) | [`InstanceSegmentation`](https://spatialhub-ai.github.io/spatialhub/structures/perception_primitives/#instancesegmentation) | [Docs](https://spatialhub-ai.github.io/spatialhub/models/sam/) • [README](src/spatialhub/models/sam/README.md) |
-| **CNOS** | CAD-Based Zero-Shot Object Detection | [`InstanceSegmentation`](https://spatialhub-ai.github.io/spatialhub/structures/perception_primitives/#instancesegmentation) | [Docs](https://spatialhub-ai.github.io/spatialhub/models/cnos/) • [README](src/spatialhub/models/cnos/README.md) |
 
 ---
 
 ## Installation
 
-Requires **Python 3.10+**.
+Requires **Python 3.10+**. Runtime dependencies are limited to `onnxruntime` / `onnxruntime-gpu`, `numpy`, `huggingface-hub`, and `opencv-python-headless`—no training frameworks (`torch`) are required.
 
 ### Standard Installation
 
@@ -55,22 +39,17 @@ pip install "spatialhub[cpu]"
 pip install "spatialhub[gpu]"
 ```
 
-### 3D CAD & Offscreen Rendering Support
+### 3D CAD & OpenGL Rendering Support
 
-For pipelines requiring CAD mesh rasterization and OpenGL contexts (e.g., FoundationPose, CNOS, atlas rendering):
+For workflows requiring CAD mesh rasterization, OpenGL shaders, `glfw` display windows, or CUDA-OpenGL interop:
 
 ```bash
-# CPU with rendering
-pip install "spatialhub[cpu,render]"
-
-# GPU with rendering
 pip install "spatialhub[gpu,render]"
+# or with CPU ONNX Runtime:
+pip install "spatialhub[cpu,render]"
 ```
 
-> [!NOTE]
-> Do not install both `onnxruntime` and `onnxruntime-gpu` in the same Python environment, as their binary namespaces conflict.
-
-### Development Setup via `uv`
+### Source Development (Using `uv`)
 
 ```bash
 git clone https://github.com/spatialhub-ai/spatialhub.git
@@ -82,183 +61,50 @@ uv sync --extra gpu --extra render
 
 ## Quickstart
 
-### Composing Depth Estimation & 3D Point Cloud Unprojection
+Load depth and camera intrinsics from `examples/assets/` into `DepthMap`, unproject to 3D points, and save a depth visualization:
 
 ```python
 import numpy as np
-from spatialhub import DepthAnything3
+from spatialhub.structures import DepthMap
 from spatialhub.utils import (
     load_image,
     save_image,
+    scale_depth,
     unproject_depth_map,
     visualize_depth,
 )
 
-# Load RGB image and pinhole camera intrinsics matrix (3x3)
-image = load_image("examples/assets/room_image.jpg")
+# Load room depth (16-bit mm -> meters) and camera intrinsics K
+raw_depth = load_image("examples/assets/room_depth_gt.png", color_mode=None)
 intrinsics = np.load("examples/assets/room_intrinsics.npy")
-
-# Estimate metric depth map
-with DepthAnything3(model_name="da3metric_large") as estimator:
-    depth_result = estimator.estimate_depth(images=[image])
-    pred_depth = depth_result.depth[0]
-
-# Unproject metric depth map to 3D camera-space point cloud (N, 3)
-point_cloud = unproject_depth_map(depth=pred_depth, K=intrinsics)
-print(f"Reconstructed point cloud vertices: {point_cloud.shape}")
-
-# Save depth visualization
-colored_depth = visualize_depth(pred_depth, colormap="inferno")
-save_image(colored_depth, "depth_visualization.png")
-```
-
-<p align="center">
-  <img src="https://raw.githubusercontent.com/spatialhub-ai/spatialhub/main/docs/assets/da3_depth.png" alt="Depth Anything 3 Metric Depth Estimation" width="100%" />
-</p>
-
-<p align="center">
-  <em>For an interactive 3D point cloud reconstruction with orbit controls, see <a href="https://spatialhub-ai.github.io/spatialhub/getting_started/quickstart/#reproject-to-3d">Reproject to 3D in the Quickstart Guide &rarr;</a></em>
-</p>
-
-### Real-Time Instance Segmentation (FastSAM)
-
-```python
-from spatialhub import FastSAM
-from spatialhub.utils import blend_masks, load_image, save_image
-
-image = load_image("examples/assets/room_image.jpg")
-
-with FastSAM(model_variant="s") as segmentor:
-    results = segmentor.generate_masks(image=image, conf_threshold=0.25, max_det=50)
-
-overlay = blend_masks(image=image, masks=results.masks, alpha=0.45)
-save_image(overlay, "segmented_instances.png")
-```
-
-<p align="center">
-  <img src="https://raw.githubusercontent.com/spatialhub-ai/spatialhub/main/docs/assets/fastsam_masks.png" alt="FastSAM Real-Time Instance Segmentation" width="100%" />
-</p>
-
-### Semi-Dense Feature Matching (EfficientLoFTR)
-
-```python
-from spatialhub import EfficientLoFTR
-from spatialhub.utils import load_image, save_image, visualize_matched_keypoints
-
-image_a = load_image("examples/assets/scene_a.jpg")
-image_b = load_image("examples/assets/scene_b.jpg")
-
-with EfficientLoFTR(model_type="opt") as matcher:
-    matches = matcher.match(image_a=image_a, image_b=image_b, max_dim=1024)
-
-vis = visualize_matched_keypoints(
-    image_a=image_a,
-    image_b=image_b,
-    keypoints_a=matches.keypoints_a,
-    keypoints_b=matches.keypoints_b,
-    confidence=matches.confidence,
-    top_k=50,
-)
-save_image(vis, "keypoint_correspondences.png")
-```
-
-<p align="center">
-  <img src="https://raw.githubusercontent.com/spatialhub-ai/spatialhub/main/docs/assets/eloftr_matches.png" alt="EfficientLoFTR Semi-Dense Feature Correspondences" width="100%" />
-</p>
-
-### Zero-Shot CAD Detection (CNOS)
-
-```python
-from spatialhub import CNOS, DINOv2, FastSAM
-from spatialhub.utils import blend_masks, load_image, save_image
-
-image = load_image("examples/assets/bba_sauce_rgb.png")
-descriptor = DINOv2(model_variant="vitb14")
-segmentor = FastSAM(model_variant="x")
-
-with CNOS.from_cad_model(
-    model="examples/assets/hope_000002.ply",
-    model_unit="mm",
-    descriptor=descriptor,
-    segmentor=segmentor,
-    object_name="bbq_sauce",
-    num_viewpoints=42,
-) as detector:
-    results = detector.generate_masks(image=image, conf_threshold=0.60)
-
-overlay = blend_masks(image=image, masks=results.masks)
-save_image(overlay, "cad_detection.png")
-```
-
-<p align="center">
-  <img src="https://raw.githubusercontent.com/spatialhub-ai/spatialhub/main/docs/assets/cnos_detection.png" alt="CNOS Zero-Shot CAD Object Detection" width="100%" />
-</p>
-
-### Model-Based 6D Pose Tracking (FoundationPose)
-
-> [!NOTE]
-> The `mustard0` RGB-D benchmark sequence and CAD model can be automatically downloaded by running `uv run python examples/foundationpose.py`.
-
-```python
-import glob
-import numpy as np
-from spatialhub import FoundationPose
-
-# Load pinhole camera intrinsics matrix (3x3)
-intrinsics = np.loadtxt("examples/assets/mustard0/cam_K.txt")
-
-rgb_files = sorted(glob.glob("examples/assets/mustard0/rgb/*.png"))
-depth_files = sorted(glob.glob("examples/assets/mustard0/depth/*.png"))
-mask_files = sorted(glob.glob("examples/assets/mustard0/masks/*.png"))
-
-with FoundationPose(
+scene = DepthMap(
+    depth=scale_depth(raw_depth, depth_unit="mm"),
     intrinsics=intrinsics,
-    model="examples/assets/mustard0/mesh/textured_simple.obj",
-    model_unit="m",
-    model_name="mustard",
-) as tracker:
-    # Register initial 6D pose from first RGB-D frame and 2D segmentation mask
-    init_pose = tracker.register(
-        rgb=rgb_files[0],
-        depth=depth_files[0],
-        mask=mask_files[0],
-        depth_unit="mm",
-    )
-    print(f"Registered pose translation: {init_pose.pose[0, :3, 3]}")
+)
 
-    # Track 6D pose sequentially in subsequent RGB-D frames
-    next_pose = tracker.track(
-        rgb=rgb_files[1],
-        depth=depth_files[1],
-        depth_unit="mm",
-    )
-    print(f"Tracked pose translation: {next_pose.pose[0, :3, 3]}")
+# Unproject depth to camera-space 3D points (H, W, 3) and save colormap
+points_3d = unproject_depth_map(scene.depth[0], K=scene.intrinsics.matrix[0])
+save_image(visualize_depth(scene.depth[0], colormap="inferno"), "depth_vis.png")
 ```
 
-<p align="center">
-  <img src="https://raw.githubusercontent.com/spatialhub-ai/spatialhub/main/docs/assets/foundationpose_tracking.gif" alt="FoundationPose 6D Object Pose Tracking" width="100%" />
-</p>
-
-<p align="center">
-  <em>For sequential tracking execution, see <a href="https://spatialhub-ai.github.io/spatialhub/pipelines/cad_pose_tracking/">CAD Object Pose Tracking Guide &rarr;</a></em>
-</p>
+For running your own ONNX models in GPU memory step by step, start with the [Core Runtime guide](https://spatialhub-ai.github.io/spatialhub/core/overview/) or run `uv run python examples/quickstart.py`.
 
 ---
 
-## Reference Pipelines
+## Pipeline Blueprints (`pipelines/`)
 
-Multi-stage perception workflows composing model adapters, standardized structures, and geometric solvers into end-to-end tasks:
+The scripts in `pipelines/` show how applications combine `core`, `structures`, `utils`, and `moderngl`. Note that `pipelines/`, `spatialhub.models`, and `tools/` are reference implementations updated on demand rather than after every library change.
 
-| Pipeline | Description | Documentation |
+| Blueprint | Demonstrated Pattern | Documentation |
 | :--- | :--- | :--- |
-| **CAD Object Pose Tracking** | Category-agnostic 6D rigid object pose registration and continuous video tracking. | [Guide](https://spatialhub-ai.github.io/spatialhub/pipelines/cad_pose_tracking/) • [Script](pipelines/cad_pose_tracking.py) |
-| **RGB-D Scene Fusion** | Two-view camera pose estimation via 3D-to-2D PnP RANSAC and dense point cloud fusion. | [Guide](https://spatialhub-ai.github.io/spatialhub/pipelines/rgbd_fusion/) • [Script](pipelines/rgbd_fusion.py) |
-| **Monocular Scene Fusion** | Two-view pose estimation via 5-point Essential RANSAC, metric depth estimation, and scale alignment. | [Guide](https://spatialhub-ai.github.io/spatialhub/pipelines/monocular_fusion/) • [Script](pipelines/monocular_fusion.py) |
-| **Monocular Point Cloud Stream** | Live depth-to-point-cloud streaming using `spatialhub.core`, GPU unprojection, and CUDA-OpenGL interop. | [Guide](https://spatialhub-ai.github.io/spatialhub/pipelines/monocular_pointcloud_stream/) • [Script](pipelines/monocular_pointcloud_stream.py) |
+| **Monocular Point Cloud Stream** | Live `ImagePreprocessor` -> `IOBindingRunner` -> `DepthUnprojector` -> `CudaGLBuffer` + `glfw` viewer | [Guide](https://spatialhub-ai.github.io/spatialhub/pipelines/monocular_pointcloud_stream/) • [Script](pipelines/monocular_pointcloud_stream.py) |
+| **RGB-D Scene Fusion** | Two-view pose via 3D-to-2D PnP RANSAC and dense metric point-cloud merging | [Guide](https://spatialhub-ai.github.io/spatialhub/pipelines/rgbd_fusion/) • [Script](pipelines/rgbd_fusion.py) |
+| **Monocular Scene Fusion** | Two-view 5-point Essential RANSAC, depth estimation, and metric scale alignment | [Guide](https://spatialhub-ai.github.io/spatialhub/pipelines/monocular_fusion/) • [Script](pipelines/monocular_fusion.py) |
+| **CAD Object Pose Tracking** | Model-based 6D rigid pose registration, filtering, and frame-to-frame tracking | [Guide](https://spatialhub-ai.github.io/spatialhub/pipelines/cad_pose_tracking/) • [Script](pipelines/cad_pose_tracking.py) |
 
 ```bash
-# Model-based 6D CAD object pose tracking across continuous video streams
-uv run python pipelines/cad_pose_tracking.py
+# Live monocular depth-to-OpenGL point cloud stream
+uv run python pipelines/monocular_pointcloud_stream.py
 
 # Two-view RGB-D camera pose estimation and dense 3D scene reconstruction
 uv run python pipelines/rgbd_fusion.py
@@ -266,63 +112,42 @@ uv run python pipelines/rgbd_fusion.py
 # Two-view monocular pose, metric scale recovery, and 3D reconstruction
 uv run python pipelines/monocular_fusion.py
 
-# Live monocular depth-to-OpenGL point cloud stream
-uv run python pipelines/monocular_pointcloud_stream.py
+# Model-based 6D CAD object pose tracking across video frames
+uv run python pipelines/cad_pose_tracking.py
 ```
 
 ---
 
-## Runnable Demonstration Scripts
+## Reference Models, Examples & ONNX Export
 
-Full standalone demonstration scripts with CLI parsing and visual canvas generation are located under `examples/`:
+For common vision architectures, `spatialhub.models` provides pre-configured ONNX wrappers, `examples/` contains standalone scripts, and `tools/export/` provides isolated PEP 723 PyTorch-to-ONNX export scripts.
+
+<details>
+<summary>Model wrappers, standalone examples, and ONNX export scripts</summary>
+
+| Model | Vision Task | Output Structure | Documentation |
+| :--- | :--- | :--- | :--- |
+| **Depth Anything 3** | Monocular & Multi-View Depth | `DepthMap` | [Docs](https://spatialhub-ai.github.io/spatialhub/models/depthanything3/) • [README](src/spatialhub/models/depth_anything_3/README.md) |
+| **FastSAM** | Real-Time Proposal Segmentation | `InstanceSegmentation` | [Docs](https://spatialhub-ai.github.io/spatialhub/models/fastsam/) • [README](src/spatialhub/models/fastsam/README.md) |
+| **SAM** | Automatic Mask Generation (AMG) | `InstanceSegmentation` | [Docs](https://spatialhub-ai.github.io/spatialhub/models/sam/) • [README](src/spatialhub/models/sam/README.md) |
+| **DINOv2** | Visual Feature Extraction | `FeatureEmbedding` | [Docs](https://spatialhub-ai.github.io/spatialhub/models/dinov2/) • [README](src/spatialhub/models/dinov2/README.md) |
+| **EfficientLoFTR** | Semi-Dense Feature Matching | `KeypointMatches` | [Docs](https://spatialhub-ai.github.io/spatialhub/models/eloftr/) • [README](src/spatialhub/models/efficient_loftr/README.md) |
+| **CNOS** | CAD-Based Zero-Shot Object Detection | `InstanceSegmentation` | [Docs](https://spatialhub-ai.github.io/spatialhub/models/cnos/) • [README](src/spatialhub/models/cnos/README.md) |
+| **FoundationPose** | 6D Object Pose Estimation & Tracking | `ObjectPose6D` | [Docs](https://spatialhub-ai.github.io/spatialhub/models/foundationpose/) • [README](src/spatialhub/models/foundationpose/README.md) |
 
 ```bash
-# Instance proposal segmentation
-uv run python examples/fastsam.py
-
-# Monocular metric depth estimation
-uv run python examples/depth_anything_3.py
-
-# Semi-dense local feature matching
-uv run python examples/efficient_loftr.py
-
-# Global image embedding & cosine similarity
-uv run python examples/dinov2.py
-
-# CAD-based zero-shot detection
-uv run python examples/cnos.py
-
-# Model-based 6D pose tracking
-uv run python examples/foundationpose.py --max-frames 30
-
-# Multi-view CAD atlas rasterization
+# Standalone examples
+uv run python examples/quickstart.py
 uv run python examples/render_cad_atlas.py
+uv run python examples/fullscreen_filter.py
+
+# Isolated PEP 723 ONNX export scripts (no PyTorch installed in primary env)
+uv run tools/export/export_depth_anything_3.py --variant small --static --fp16
+uv run tools/export/export_dinov2.py --variant vits14 --static --fp16
+uv run tools/export/export_fastsam.py --variant s --static --fp16
 ```
 
----
-
-## ONNX Model Export
-
-Standalone ONNX export scripts in `tools/export/` convert upstream PyTorch checkpoints into standardized, validated ONNX graphs. Each script uses [PEP 723 inline script metadata](https://peps.python.org/pep-0723/) so `uv run` executes them in isolated ephemeral environments without installing PyTorch into the primary runtime:
-
-| Model Architecture | Supported Variants | Target Task |
-| :--- | :--- | :--- |
-| [**Depth Anything 3**](tools/export/export_depth_anything_3.py) | `small`, `base`, `large`, `giant`, `mono_large`, `metric_large` | Monocular & Multi-View Depth |
-| [**FoundationPose**](tools/export/export_foundationpose.py) | `refiner`, `scorer` | 6D Object Pose Refinement & Scoring |
-| [**EfficientLoFTR**](tools/export/export_efficient_loftr.py) | `full`, `opt` | Semi-Dense Keypoint Matching |
-| [**DINOv2**](tools/export/export_dinov2.py) | `vits14`, `vitb14`, `vitl14`, `vitg14` | Image Patch & Token Embeddings |
-| [**FastSAM**](tools/export/export_fastsam.py) | `s`, `x` | Real-Time Proposal Segmentation |
-| [**SAM**](tools/export/export_sam.py) | `vit_b`, `vit_l`, `vit_h` | Promptable Mask Generation |
-
-```bash
-# Export individual model variants
-uv run tools/export/export_depth_anything_3.py --variant base
-uv run tools/export/export_foundationpose.py --variant refiner
-uv run tools/export/export_efficient_loftr.py --variant opt
-uv run tools/export/export_dinov2.py --variant vitb14
-uv run tools/export/export_fastsam.py --variant s
-uv run tools/export/export_sam.py --variant vit_b
-```
+</details>
 
 ---
 
@@ -333,9 +158,3 @@ Developed and maintained by **Pankaj Kaushik** ([@pankajkaushik12](https://githu
 * **Email**: pankajkaushik12r@gmail.com
 * **GitHub Issues**: [spatialhub-ai/spatialhub/issues](https://github.com/spatialhub-ai/spatialhub/issues)
 * **Documentation**: [spatialhub-ai.github.io/spatialhub](https://spatialhub-ai.github.io/spatialhub/)
-
----
-
-## License
-
-SpatialHub is released under the [Apache 2.0 License](LICENSE). Pretrained ONNX model weights fetched from Hugging Face Hub maintain their respective upstream licenses.

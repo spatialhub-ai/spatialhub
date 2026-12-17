@@ -1,5 +1,5 @@
 site_name: SpatialHub
-site_description: Zero-PyTorch Python library for composing deep vision models and geometric algorithms into spatial perception pipelines.
+site_description: A spatial perception library for building your own 3D systems—running models without extra memory copies, sharing common spatial data types, and computing 3D geometry with minimal dependencies.
 site_url: https://spatialhub-ai.github.io/spatialhub/
 repo_url: https://github.com/spatialhub-ai/spatialhub
 repo_name: spatialhub-ai/spatialhub
@@ -114,7 +114,7 @@ nav:
       - Headless Contexts: rendering/headless.md
       - Atlas Renderer: rendering/atlas_renderer.md
       - Fullscreen Shaders: rendering/fullscreen_shaders.md
-  - Model Adapters:
+  - Reference Models:
       - Overview: models/overview.md
       - EfficientLoFTR: models/eloftr.md
       - Depth Anything 3: models/depthanything3.md
@@ -123,7 +123,7 @@ nav:
       - SAM: models/sam.md
       - CNOS: models/cnos.md
       - FoundationPose: models/foundationpose.md
-  - Reference Pipelines:
+  - Pipeline Blueprints:
       - Point-Cloud Stream: pipelines/monocular_pointcloud_stream.md
       - RGB-D Fusion: pipelines/rgbd_fusion.md
       - Monocular Fusion: pipelines/monocular_fusion.md

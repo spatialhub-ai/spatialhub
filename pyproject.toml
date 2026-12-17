@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "spatialhub"
 dynamic = ["version"]
-description = "Zero-PyTorch Python library for composing deep vision models and geometric algorithms into spatial perception pipelines."
+description = "A spatial perception library for building your own 3D systems—running models without extra memory copies, sharing common spatial data types, and computing 3D geometry with minimal dependencies."
 readme = "README.md"
 requires-python = ">=3.10"
 license = { text = "Apache-2.0" }

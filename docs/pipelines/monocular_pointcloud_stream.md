@@ -2,7 +2,7 @@
 
 A monocular depth network only predicts a 2D grid of distances from a single image. Turning that prediction into a real-time 3D point cloud requires connecting four steps cleanly: adjusting camera lens parameters for network resizing, normalizing raw camera pixels, lifting 2D depth pixels into 3D coordinates, and handing vertices to a renderer.
 
-This pipeline shows how `core` removes the CPU memory copies, manual coordinate math, and model-specific boilerplate between those stages—so frames move from raw `uint8` pixels to 3D OpenGL geometry on the GPU without PyTorch.
+This pipeline shows how `core` removes the CPU memory copies, manual coordinate math, and model-specific boilerplate between those stages—so frames move from raw `uint8` pixels to 3D OpenGL geometry directly on the GPU.
 
 ![Monocular Point-Cloud Stream Output](../assets/monocular_pointcloud_stream_preview.png)
 

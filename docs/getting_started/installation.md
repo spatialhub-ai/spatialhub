@@ -1,6 +1,6 @@
 # Installation
 
-SpatialHub requires Python 3.10 or higher.
+SpatialHub requires Python 3.10 or higher. Runtime dependencies stay limited to `numpy`, `opencv-python-headless`, `huggingface-hub`, and your chosen ONNX Runtime package (`cpu` or `gpu`)—no training framework (`torch`) is required at runtime.
 
 ---
 

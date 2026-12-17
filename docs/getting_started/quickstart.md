@@ -1,14 +1,12 @@
 # Quickstart
 
-This guide steps through loading an input image, estimating depth, scaling camera parameters, aligning predictions to metric scale, unprojecting to a 3D point cloud, and extracting instance segmentation masks.
-
-The full standalone script is available in the repository at [`examples/quickstart.py`](https://github.com/spatialhub-ai/spatialhub/blob/main/examples/quickstart.py).
+This guide walks through [`examples/quickstart.py`](https://github.com/spatialhub-ai/spatialhub/blob/main/examples/quickstart.py): loading a scene and camera calibration, obtaining and scaling metric depth, unprojecting to a 3D point cloud, and slicing segmentation results.
 
 ---
 
 ## Setup
 
-Clone the repository and install project dependencies with [uv](https://docs.astral.sh/uv/):
+Clone the repository and install dependencies with [uv](https://docs.astral.sh/uv/):
 
 ```bash
 git clone https://github.com/spatialhub-ai/spatialhub.git
@@ -16,11 +14,13 @@ cd spatialhub
 uv sync
 ```
 
-For manual virtual environment management or GPU extras, see [Installation](installation.md).
+For manual virtual environments or GPU and OpenGL extras, see [Installation](installation.md).
 
 ---
 
 ## Depth Estimation and Reprojection
+
+The sections below run on sample scene assets included in `examples/assets/`.
 
 ### Load Data
 
@@ -210,6 +210,7 @@ uv run examples/quickstart.py --save-panels
 
 ## Next Steps
 
-- Explore [Poses & Cameras](../structures/poses_and_cameras.md) for standardized perception containers, camera calibrations, and SE(3) poses.
-- Review [Model Adapters](../models/overview.md) for supported vision models and output contract specifications.
-- Explore [Rendering](../rendering/headless.md) for headless offscreen rasterization and CAD template generation.
+- Start with [Core Runtime](../core/overview.md) to chain your own `.onnx` models directly in GPU VRAM.
+- Explore [Poses & Cameras](../structures/poses_and_cameras.md) and [Scene & Depth](../structures/scene_and_bounds.md) for GPU/CPU-backed contracts and `.cpu()` readback.
+- Explore [Utilities](../utilities/camera.md) and [Rendering](../rendering/headless.md) for geometry math, visualization, and offscreen ModernGL shaders.
+- Inspect [Point-Cloud Stream](../pipelines/monocular_pointcloud_stream.md) as a blueprint for building custom real-time pipelines, or browse [Reference Models](../models/overview.md).

@@ -370,7 +370,7 @@ uv run tools/benchmark/parity_foundationpose.py \
 
 ## Returned Result Data Structure
 
-Returns a [`ObjectPose6D`](https://spatialhub-ai.github.io/spatialhub/structures/poses_and_cameras/#objectpose6d) dataclass container:
+Returns a [`ObjectPose6D`](https://spatialhub.dev/structures/poses_and_cameras/#objectpose6d) dataclass container:
 
 | Attribute | Type | Shape | Description |
 | :--- | :--- | :--- | :--- |

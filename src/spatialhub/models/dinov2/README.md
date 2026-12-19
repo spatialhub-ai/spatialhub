@@ -455,7 +455,7 @@ uv run tools/benchmark/profile_dinov2.py \
 
 ## Returned Result Data Structure
 
-Returns a [`FeatureEmbedding`](https://spatialhub-ai.github.io/spatialhub/structures/perception_primitives/#featureembedding) dataclass:
+Returns a [`FeatureEmbedding`](https://spatialhub.dev/structures/perception_primitives/#featureembedding) dataclass:
 
 | Attribute | Type | Shape | Description |
 | :--- | :--- | :--- | :--- |

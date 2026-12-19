@@ -1,6 +1,6 @@
 site_name: SpatialHub
 site_description: A spatial perception library for building your own 3D systems—running models without extra memory copies, sharing common spatial data types, and computing 3D geometry with minimal dependencies.
-site_url: https://spatialhub-ai.github.io/spatialhub/
+site_url: https://spatialhub.dev/
 repo_url: https://github.com/spatialhub-ai/spatialhub
 repo_name: spatialhub-ai/spatialhub
 copyright: 'Built by <a href="https://github.com/pankajkaushik12">Pankaj Kaushik</a> • <a href="https://github.com/spatialhub-ai/spatialhub">GitHub Repo</a>'

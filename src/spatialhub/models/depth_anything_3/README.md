@@ -1142,7 +1142,7 @@ uv run tools/benchmark/profile_depth_anything_3.py \
 
 ## Returned Result Data Structure
 
-Returns a [`DepthMap`](https://spatialhub-ai.github.io/spatialhub/structures/scene_and_bounds/#depthmap) dataclass:
+Returns a [`DepthMap`](https://spatialhub.dev/structures/scene_and_bounds/#depthmap) dataclass:
 
 | Attribute | Type | Shape | Description |
 | :--- | :--- | :--- | :--- |

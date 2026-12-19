@@ -195,7 +195,7 @@ save_image(vis, "cnos_sam_detection.png")
 
 ## Returned Result Data Structure
 
-Returns an [`InstanceSegmentation`](https://spatialhub-ai.github.io/spatialhub/structures/perception_primitives/#instancesegmentation) dataclass:
+Returns an [`InstanceSegmentation`](https://spatialhub.dev/structures/perception_primitives/#instancesegmentation) dataclass:
 
 | Attribute | Type | Shape | Description |
 | :--- | :--- | :--- | :--- |

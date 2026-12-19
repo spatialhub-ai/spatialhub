@@ -274,7 +274,7 @@ uv run tools/benchmark/profile_fastsam.py \
 
 ## Returned Result Data Structure
 
-Returns an [`InstanceSegmentation`](https://spatialhub-ai.github.io/spatialhub/structures/perception_primitives/#instancesegmentation) dataclass:
+Returns an [`InstanceSegmentation`](https://spatialhub.dev/structures/perception_primitives/#instancesegmentation) dataclass:
 
 | Attribute | Type | Shape | Description |
 | :--- | :--- | :--- | :--- |

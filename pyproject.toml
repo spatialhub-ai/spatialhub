@@ -25,8 +25,8 @@ classifiers = [
 ]
 
 [project.urls]
-Homepage = "https://spatialhub-ai.github.io/spatialhub/"
-Documentation = "https://spatialhub-ai.github.io/spatialhub/"
+Homepage = "https://spatialhub.dev/"
+Documentation = "https://spatialhub.dev/"
 Repository = "https://github.com/spatialhub-ai/spatialhub.git"
 
 [project.optional-dependencies]

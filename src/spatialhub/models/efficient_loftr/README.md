@@ -478,7 +478,7 @@ uv run tools/benchmark/profile_efficient_loftr.py \
 
 ## Returned Result Data Structure
 
-Returns a [`KeypointMatches`](https://spatialhub-ai.github.io/spatialhub/structures/perception_primitives/#keypointmatches) dataclass:
+Returns a [`KeypointMatches`](https://spatialhub.dev/structures/perception_primitives/#keypointmatches) dataclass:
 
 | Attribute | Type | Shape | Description |
 | :--- | :--- | :--- | :--- |

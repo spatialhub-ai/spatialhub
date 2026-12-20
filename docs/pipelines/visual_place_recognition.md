@@ -308,7 +308,8 @@ with DepthUnprojector(
     db_pts = unprojector.run(winner_depth.depth[0], sync=True).numpy()[0]
     q_pts = unprojector.run(query_depth.depth[0], sync=True).numpy()[0]
 
-aligned_db_pts = transform_points(db_pts, winner.transform.matrix[0])
+valid_db = db_pts[:, 2] > 0.0
+aligned_db_pts = transform_points(db_pts[valid_db], winner.transform.matrix[0])
 ```
 
 ---

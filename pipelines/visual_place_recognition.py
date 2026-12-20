@@ -580,17 +580,18 @@ def export_fused_ply(
         query_points = unprojector.run(query_depth.depth[0], sync=True).numpy()[0]
 
     # Align the database points into the query frame using the estimated 6-DoF transform and filter out invalid points
-    aligned_database_points = transform_points(database_points, query_from_database.matrix[0])
     valid_database = database_points[:, 2] > 0.0
     valid_query = query_points[:, 2] > 0.0
+    aligned_database_points = transform_points(database_points[valid_database], query_from_database.matrix[0])
 
+    # Tint database cloud subtly green so alignment against query geometry stays visually clear
     database_colors = (
         (database_image.reshape(-1, 3)[valid_database].astype(np.float32) * np.array([0.82, 1.0, 0.82]))
         .clip(0, 255)
         .astype(np.uint8)
     )
     query_colors = query_image.reshape(-1, 3)[valid_query]
-    merged_points = np.vstack([aligned_database_points[valid_database], query_points[valid_query]])
+    merged_points = np.vstack([aligned_database_points, query_points[valid_query]])
     merged_colors = np.vstack([database_colors, query_colors])
 
     output_path.parent.mkdir(parents=True, exist_ok=True)
@@ -619,7 +620,6 @@ def main() -> None:
     query_image = load_image(query_frame.rgb_path, color_mode="RGB")
     query_depth = load_aligned_depth(query_frame.depth_path, calibration)
 
-    # --8<-- [start:visual_place_recognition]
 
     # Load DINOv2 descriptor model
     descriptor_model = IOBindingRunner.from_model(args.descriptor_model, providers=args.providers)
@@ -723,7 +723,6 @@ def main() -> None:
             topk,
         ):
             resource.close()
-    # --8<-- [end:visual_place_recognition]
 
     verified = [candidate for candidate in results if candidate.transform is not None]
     rejected = [candidate for candidate in results if candidate.transform is None]

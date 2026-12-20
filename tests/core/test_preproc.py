@@ -297,3 +297,49 @@ class TestRoiBatcher:
             np.testing.assert_allclose(arr[0, :, 2:, 2:], 0.0, atol=1e-4)
             np.testing.assert_allclose(arr[1, :, 2:, 2:], 2.0, atol=1e-4)
             np.testing.assert_allclose(arr[1, :, :2, :2], 0.0, atol=1e-4)
+
+
+class TestTransformFor:
+    """Tests for ImagePreprocessor.transform_for coordinate mapping."""
+
+    def test_transform_for_identity_resize_and_letterbox(self):
+        with ImagePreprocessor(pad_to_multiple=32, providers="cpu") as pad_only:
+            t_id = pad_only.transform_for((50, 70))
+            assert t_id.scale_xy == (1.0, 1.0)
+            assert t_id.offset_xy == (0.0, 0.0)
+            pts = np.array([[10.0, 20.0]], dtype=np.float32)
+            np.testing.assert_allclose(t_id.to_source_points(pts), pts)
+
+        with ImagePreprocessor(resize_hw=(100, 200), resize_mode="resize", pad_to_multiple=32, providers="cpu") as resizer:
+            t_res = resizer.transform_for((50, 100))
+            assert t_res.scale_xy == (2.0, 2.0)
+            assert t_res.offset_xy == (0.0, 0.0)
+            np.testing.assert_allclose(t_res.to_source_points(np.array([[100.0, 50.0]], dtype=np.float32)), [[50.0, 25.0]])
+
+        with ImagePreprocessor(resize_hw=(64, 64), resize_mode="letterbox", providers="cpu") as letterboxer:
+            t_lb = letterboxer.transform_for((32, 64))
+            assert t_lb.scale_xy == (1.0, 1.0)
+            assert t_lb.offset_xy == (0.0, 16.0)
+            np.testing.assert_allclose(t_lb.to_source_points(np.array([[32.0, 32.0]], dtype=np.float32)), [[32.0, 16.0]])
+
+            with pytest.raises(ValueError, match="positive"):
+                letterboxer.transform_for((0, 64))
+
+    def test_transform_for_matches_actual_onnx_letterbox_and_odd_padding(self):
+        # Use odd aspect/padding (31x53 -> 64x64) so integer //2 pad matches transform_for()
+        src = np.zeros((31, 53, 1), dtype=np.uint8)
+        src[10, 20, 0] = 255
+        with ImagePreprocessor(
+            channels=1,
+            pixel_scale=1.0 / 255.0,
+            resize_hw=(64, 64),
+            resize_mode="letterbox",
+            pad_to_multiple=32,
+            providers="cpu",
+        ) as preproc:
+            out = preproc.run(src, sync=True).numpy()[0, 0]
+            y_out, x_out = np.unravel_index(np.argmax(out), out.shape)
+            mapped = preproc.transform_for((31, 53)).to_source_points(
+                np.array([[float(x_out), float(y_out)]], dtype=np.float32)
+            )[0]
+            np.testing.assert_allclose(mapped, [20.0, 10.0], atol=1.0)

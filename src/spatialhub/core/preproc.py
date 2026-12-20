@@ -20,6 +20,7 @@ from ._onnx_builder import (
 )
 from .runtime import GraphOp, IOBindingRunner
 from .tensor import DeviceTensor, as_device_tensor
+from .view import Transform2D
 
 
 class ImagePreprocessor(GraphOp):
@@ -94,6 +95,7 @@ class ImagePreprocessor(GraphOp):
         self._input_dtype = in_np_dtype
         self._output_dtype = out_np_dtype
         self._resize_hw = (int(resize_hw[0]), int(resize_hw[1])) if resize_hw is not None else None
+        self._resize_mode = resize_mode
         if self._resize_hw is not None and (self._resize_hw[0] <= 0 or self._resize_hw[1] <= 0):
             raise ValueError(f"resize_hw dimensions must be positive, got {self._resize_hw}")
         if resize_mode == "letterbox" and self._resize_hw is None:
@@ -298,6 +300,29 @@ class ImagePreprocessor(GraphOp):
 
         out = self._runner.run({"image_nhwc": dt}, sync=sync)["image_nchw"]
         return out.view(out.shape, memory_format="nchw")
+
+    def transform_for(self, source_hw: tuple[int, int]) -> Transform2D:
+        """Return the `Transform2D` mapping `(height, width)` source pixels into preprocessed coordinates."""
+        src_h, src_w = int(source_hw[0]), int(source_hw[1])
+        if src_h <= 0 or src_w <= 0:
+            raise ValueError(f"source_hw dimensions must be positive, got {source_hw}")
+        if self._resize_hw is None:
+            return Transform2D.identity((src_h, src_w))
+        if self._resize_mode == "resize":
+            return Transform2D.from_resize((src_h, src_w), self._resize_hw)
+
+        dst_h, dst_w = self._resize_hw
+        scale = min(dst_h / float(src_h), dst_w / float(src_w))
+        new_h = min(dst_h, max(1, int(round(src_h * scale))))
+        new_w = min(dst_w, max(1, int(round(src_w * scale))))
+        pad_y = float((dst_h - new_h) // 2)
+        pad_x = float((dst_w - new_w) // 2)
+        return Transform2D(
+            source_hw=(src_h, src_w),
+            target_hw=(dst_h, dst_w),
+            scale_xy=(new_w / float(src_w), new_h / float(src_h)),
+            offset_xy=(pad_x, pad_y),
+        )
 
 
 class RoiBatcher(GraphOp):

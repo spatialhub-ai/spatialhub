@@ -1,0 +1,115 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 340" width="1120" height="340" font-family="ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, sans-serif">
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#94a3b8"/>
+    </marker>
+    <marker id="arrow-green" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#4ade80"/>
+    </marker>
+  </defs>
+
+  <!-- Canvas -->
+  <rect x="0" y="0" width="1120" height="340" rx="12" fill="#0f172a" stroke="#1e293b" stroke-width="2"/>
+
+  <!-- Zone backgrounds -->
+  <rect x="20" y="20" width="145" height="300" rx="8" fill="#111827" stroke="#334155" stroke-dasharray="4 4"/>
+  <text x="92" y="42" text-anchor="middle" fill="#94a3b8" font-size="11" font-weight="600" letter-spacing="0.06em">HOST INPUT</text>
+
+  <rect x="185" y="20" width="600" height="300" rx="8" fill="#0b1224" stroke="#4f46e5" stroke-width="1.5" stroke-dasharray="6 4"/>
+  <text x="485" y="42" text-anchor="middle" fill="#a5b4fc" font-size="11" font-weight="600" letter-spacing="0.06em">GPU VRAM  (spatialhub.core)</text>
+
+  <rect x="805" y="20" width="295" height="300" rx="8" fill="#0d1b1e" stroke="#10b981" stroke-width="1.5" stroke-dasharray="6 4"/>
+  <text x="952" y="42" text-anchor="middle" fill="#6ee7b7" font-size="11" font-weight="600" letter-spacing="0.06em">CPU GEOMETRY  (spatialhub.utils)</text>
+
+  <!-- Host input nodes -->
+  <rect x="34" y="74" width="117" height="62" rx="6" fill="#1e293b" stroke="#475569"/>
+  <text x="92" y="100" text-anchor="middle" fill="#f1f5f9" font-size="12" font-weight="600">TrainSplit DB</text>
+  <text x="92" y="118" text-anchor="middle" fill="#94a3b8" font-size="10">RGB + Depth (uint8)</text>
+
+  <rect x="34" y="196" width="117" height="62" rx="6" fill="#1e293b" stroke="#475569"/>
+  <text x="92" y="222" text-anchor="middle" fill="#f1f5f9" font-size="12" font-weight="600">TestSplit Query</text>
+  <text x="92" y="240" text-anchor="middle" fill="#94a3b8" font-size="10">load_image once</text>
+
+  <!-- Top GPU row: Descriptor indexing & bank -->
+  <rect x="206" y="74" width="152" height="62" rx="6" fill="#1e293b" stroke="#6366f1"/>
+  <text x="282" y="99" text-anchor="middle" fill="#e0e7ff" font-size="12" font-weight="600">ImagePreprocessor</text>
+  <text x="282" y="116" text-anchor="middle" fill="#94a3b8" font-size="10">letterbox 224x224</text>
+
+  <rect x="384" y="74" width="144" height="62" rx="6" fill="#1e293b" stroke="#6366f1"/>
+  <text x="456" y="99" text-anchor="middle" fill="#e0e7ff" font-size="12" font-weight="600">IOBindingRunner</text>
+  <text x="456" y="116" text-anchor="middle" fill="#94a3b8" font-size="10">DINOv2 (CLS)</text>
+
+  <rect x="554" y="74" width="112" height="62" rx="6" fill="#1e293b" stroke="#6366f1"/>
+  <text x="610" y="99" text-anchor="middle" fill="#e0e7ff" font-size="12" font-weight="600">L2Normalizer</text>
+  <text x="610" y="116" text-anchor="middle" fill="#94a3b8" font-size="10">fp32 unit vec</text>
+
+  <rect x="688" y="74" width="82" height="62" rx="6" fill="#172554" stroke="#38bdf8"/>
+  <text x="729" y="99" text-anchor="middle" fill="#bae6fd" font-size="11" font-weight="600">TensorPool</text>
+  <text x="729" y="116" text-anchor="middle" fill="#7dd3fc" font-size="9.5">Bank (N, D)</text>
+
+  <!-- Middle GPU row: Similarity + TopK -->
+  <rect x="554" y="156" width="118" height="52" rx="6" fill="#1e293b" stroke="#818cf8"/>
+  <text x="613" y="179" text-anchor="middle" fill="#e0e7ff" font-size="11.5" font-weight="600">CosineSimilarity</text>
+  <text x="613" y="195" text-anchor="middle" fill="#94a3b8" font-size="9.5">(1, D) x (N, D)</text>
+
+  <rect x="692" y="156" width="78" height="52" rx="6" fill="#1e293b" stroke="#818cf8"/>
+  <text x="731" y="179" text-anchor="middle" fill="#e0e7ff" font-size="11.5" font-weight="600">TopK</text>
+  <text x="731" y="195" text-anchor="middle" fill="#94a3b8" font-size="9.5">k = 3</text>
+
+  <!-- Bottom GPU row: Matcher -->
+  <rect x="206" y="232" width="174" height="62" rx="6" fill="#1e293b" stroke="#6366f1"/>
+  <text x="293" y="257" text-anchor="middle" fill="#e0e7ff" font-size="12" font-weight="600">ImagePreprocessor</text>
+  <text x="293" y="274" text-anchor="middle" fill="#94a3b8" font-size="10">1-ch gray, pad mult 32</text>
+
+  <rect x="410" y="232" width="166" height="62" rx="6" fill="#1e293b" stroke="#6366f1"/>
+  <text x="493" y="257" text-anchor="middle" fill="#e0e7ff" font-size="12" font-weight="600">IOBindingRunner</text>
+  <text x="493" y="274" text-anchor="middle" fill="#94a3b8" font-size="10">EfficientLoFTR (pair)</text>
+
+  <rect x="606" y="232" width="164" height="62" rx="6" fill="#172554" stroke="#38bdf8"/>
+  <text x="688" y="257" text-anchor="middle" fill="#bae6fd" font-size="12" font-weight="600">KeypointMatches</text>
+  <text x="688" y="274" text-anchor="middle" fill="#7dd3fc" font-size="10">transform_for() unmap</text>
+
+  <!-- CPU Geometry nodes -->
+  <rect x="824" y="102" width="128" height="64" rx="6" fill="#1e293b" stroke="#10b981"/>
+  <text x="888" y="129" text-anchor="middle" fill="#d1fae5" font-size="11.5" font-weight="600">unproject_points</text>
+  <text x="888" y="147" text-anchor="middle" fill="#94a3b8" font-size="9.5">DepthMap + K -> 3D</text>
+
+  <rect x="824" y="196" width="128" height="64" rx="6" fill="#1e293b" stroke="#10b981"/>
+  <text x="888" y="223" text-anchor="middle" fill="#d1fae5" font-size="11.5" font-weight="600">solve_pnp_ransac</text>
+  <text x="888" y="241" text-anchor="middle" fill="#94a3b8" font-size="9.5">EPnP + LM refine</text>
+
+  <rect x="974" y="196" width="110" height="64" rx="6" fill="#064e3b" stroke="#34d399"/>
+  <text x="1029" y="223" text-anchor="middle" fill="#ecfdf5" font-size="11" font-weight="600">RigidTransform3D</text>
+  <text x="1029" y="241" text-anchor="middle" fill="#a7f3d0" font-size="9.5">inlier gate</text>
+
+  <!-- Edges -->
+  <line x1="151" y1="105" x2="204" y2="105" stroke="#94a3b8" stroke-width="1.6" marker-end="url(#arrow)"/>
+  <line x1="358" y1="105" x2="382" y2="105" stroke="#94a3b8" stroke-width="1.6" marker-end="url(#arrow)"/>
+  <line x1="528" y1="105" x2="552" y2="105" stroke="#94a3b8" stroke-width="1.6" marker-end="url(#arrow)"/>
+  <line x1="666" y1="105" x2="686" y2="105" stroke="#94a3b8" stroke-width="1.6" marker-end="url(#arrow)"/>
+
+  <!-- Query feeds both descriptor and matcher -->
+  <path d="M 151 227 L 170 227 L 170 120 L 204 120" fill="none" stroke="#94a3b8" stroke-width="1.4" marker-end="url(#arrow)"/>
+  <path d="M 151 227 L 170 227 L 170 263 L 204 263" fill="none" stroke="#94a3b8" stroke-width="1.4" marker-end="url(#arrow)"/>
+
+  <!-- L2Norm -> CosineSimilarity -> TopK -->
+  <line x1="610" y1="136" x2="610" y2="154" stroke="#94a3b8" stroke-width="1.5" marker-end="url(#arrow)"/>
+  <path d="M 729 136 L 729 147 L 642 147 L 642 154" fill="none" stroke="#7dd3fc" stroke-width="1.4" marker-end="url(#arrow)"/>
+  <line x1="672" y1="182" x2="690" y2="182" stroke="#94a3b8" stroke-width="1.6" marker-end="url(#arrow)"/>
+
+  <!-- TopK selects candidate pairs for matcher -->
+  <path d="M 731 208 L 731 220 L 493 220 L 493 230" fill="none" stroke="#a5b4fc" stroke-width="1.4" stroke-dasharray="4 3" marker-end="url(#arrow)"/>
+
+  <!-- Matcher row -->
+  <line x1="380" y1="263" x2="408" y2="263" stroke="#94a3b8" stroke-width="1.6" marker-end="url(#arrow)"/>
+  <line x1="576" y1="263" x2="604" y2="263" stroke="#94a3b8" stroke-width="1.6" marker-end="url(#arrow)"/>
+
+  <!-- Explicit CPU readback boundary -->
+  <path d="M 770 263 L 802 263 L 802 134 L 822 134" fill="none" stroke="#4ade80" stroke-width="1.6" marker-end="url(#arrow-green)"/>
+  <path d="M 770 263 L 802 263 L 802 228 L 822 228" fill="none" stroke="#4ade80" stroke-width="1.6" marker-end="url(#arrow-green)"/>
+  <line x1="888" y1="166" x2="888" y2="194" stroke="#4ade80" stroke-width="1.6" marker-end="url(#arrow-green)"/>
+  <line x1="952" y1="228" x2="972" y2="228" stroke="#4ade80" stroke-width="1.6" marker-end="url(#arrow-green)"/>
+
+  <!-- Boundary label -->
+  <text x="805" y="308" text-anchor="middle" fill="#6ee7b7" font-size="9.5">output_device="cpu"</text>
+</svg>

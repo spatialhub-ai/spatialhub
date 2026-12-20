@@ -244,6 +244,7 @@
 
     let pointCloudRgbd = null;
     let pointCloudMono = null;
+    let pointCloudVpr = null;
     let activeCloud = null;
     let defaultCameraPos = new THREE.Vector3(0, 0, 3.5);
     let defaultTarget = new THREE.Vector3(0, 0, 0);
@@ -389,6 +390,32 @@
       });
     }
 
+    function loadVprCloud() {
+      if (pointCloudVpr) {
+        if (activeCloud) scene.remove(activeCloud);
+        scene.add(pointCloudVpr);
+        activeCloud = pointCloudVpr;
+        fitCamera(pointCloudVpr);
+        requestRender();
+        return;
+      }
+      loading.style.display = 'flex';
+      loadingText.textContent = 'Loading Verified Loop Point Cloud...';
+      loader.load('fused_vpr_web.ply', function(geometry) {
+        prepareGeometry(geometry);
+        pointCloudVpr = createPoints(geometry);
+        if (activeCloud) scene.remove(activeCloud);
+        scene.add(pointCloudVpr);
+        activeCloud = pointCloudVpr;
+        fitCamera(pointCloudVpr);
+        loading.style.display = 'none';
+        requestRender();
+      }, undefined, function(err) {
+        console.error('Failed to load fused_vpr_web.ply', err);
+        loading.style.display = 'none';
+      });
+    }
+
     function switchScene(mode) {
       document.getElementById('btnRgbd').classList.toggle('active', mode === 'rgbd');
       document.getElementById('btnMono').classList.toggle('active', mode === 'monocular');
@@ -404,6 +431,7 @@
       document.getElementById('sizeVal').textContent = currentPointSize.toFixed(1) + ' px';
       if (pointCloudRgbd) pointCloudRgbd.material.size = currentPointSize;
       if (pointCloudMono) pointCloudMono.material.size = currentPointSize;
+      if (pointCloudVpr) pointCloudVpr.material.size = currentPointSize;
       requestRender();
     }
 
@@ -437,6 +465,10 @@
       badgeTitle.style.display = 'inline-flex';
       badgeText.textContent = 'RGB-D Fused Point Cloud';
       loadRgbdCloud();
+    } else if (paramMode === 'vpr') {
+      badgeTitle.style.display = 'inline-flex';
+      badgeText.textContent = 'Verified Loop Point Cloud';
+      loadVprCloud();
     } else {
       // Standalone mode with full toggle controls
       btnGroup.style.display = 'inline-flex';

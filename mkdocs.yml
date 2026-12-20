@@ -125,6 +125,7 @@ nav:
       - FoundationPose: models/foundationpose.md
   - Pipeline Blueprints:
       - Point-Cloud Stream: pipelines/monocular_pointcloud_stream.md
+      - Place Recognition: pipelines/visual_place_recognition.md
       - RGB-D Fusion: pipelines/rgbd_fusion.md
       - Monocular Fusion: pipelines/monocular_fusion.md
       - CAD Pose Tracking: pipelines/cad_pose_tracking.md

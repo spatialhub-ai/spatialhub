@@ -53,7 +53,7 @@ Because `gpu_image` stays in GPU VRAM, your detector, a depth network, and the R
     Pass `"cuda"` (rather than `"auto"`) to `ImagePreprocessor` on NVIDIA machines so ONNX Runtime executes directly on CUDA without invoking TensorRT compilation checks on `uint8` input nodes.
 
 !!! note "Direct Resize vs. Letterbox Padding"
-    Setting `resize_hw=(640, 640)` with the default `resize_mode="resize"` stretches width and height directly. Pass `resize_mode="letterbox"` to preserve aspect ratio with symmetric padding on GPU, `pad_to_multiple=32` to align spatial dimensions to a model's stride, and `Transform2D.from_letterbox()` (covered two chapters ahead) to map predicted boxes or keypoints back to the original image.
+    Setting `resize_hw=(640, 640)` with the default `resize_mode="resize"` stretches width and height directly. Pass `resize_mode="letterbox"` to preserve aspect ratio with symmetric padding on GPU, `pad_to_multiple=32` to align spatial dimensions to a model's stride, and `preprocessor.transform_for(source_hw)` (backed by `Transform2D`, covered two chapters ahead) to map predicted boxes or keypoints back to the original image.
 
 ---
 

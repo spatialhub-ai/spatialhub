@@ -16,7 +16,7 @@ from ._onnx_builder import (
     make_node,
     make_value_info,
 )
-from .runtime import IOBindingRunner
+from .runtime import GraphOp
 from .tensor import DeviceTensor, as_device_tensor
 
 
@@ -47,7 +47,7 @@ def normalized_ray_grid(
     return np.stack((x_norm, y_norm, z_ones), axis=0)[None, ...].astype(np.float32, copy=False)
 
 
-class DepthUnprojector:
+class DepthUnprojector(GraphOp):
     """Unprojects `(N, 1, H, W)` / `(N, H, W)` / `(H, W)` depth maps to 3D points on GPU."""
 
     def __init__(
@@ -128,18 +128,13 @@ class DepthUnprojector:
             initializers=initializers,
         )
         self._output_name = out_name
-        self._runner = IOBindingRunner.from_bytes(
-            model_bytes=model_bytes,
+        super().__init__(
+            model_bytes,
             providers=providers,
             session_options=session_options,
             trt_cache_dir=trt_cache_dir,
             trt_fp16=trt_fp16,
         )
-
-    @property
-    def runner(self) -> IOBindingRunner:
-        """Underlying IOBindingRunner executing the unprojection subgraph."""
-        return self._runner
 
     def run(
         self,
@@ -167,16 +162,6 @@ class DepthUnprojector:
             raise ValueError(f"Expected 2D, 3D, or 4D depth tensor, got shape {dt.shape}")
 
         return self._runner.run({"depth_n1hw": dt}, sync=sync)[self._output_name]
-
-    def close(self) -> None:
-        """Release the underlying IOBindingRunner."""
-        self._runner.close()
-
-    def __enter__(self) -> DepthUnprojector:
-        return self
-
-    def __exit__(self, exc_type: Any, exc_val: Any, exc_tb: Any) -> None:
-        self.close()
 
 
 __all__ = [

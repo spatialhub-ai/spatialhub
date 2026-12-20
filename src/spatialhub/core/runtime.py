@@ -4,7 +4,7 @@ from dataclasses import dataclass
 import logging
 import mmap
 from pathlib import Path
-from typing import Any, Self
+from typing import Any, TypeVar
 
 from huggingface_hub import hf_hub_download
 import numpy as np
@@ -726,6 +726,8 @@ class IOBindingRunner:
         self.close()
 
 
+# preserve concrete subclass types in `with` across all versions (`typing.Self` requires 3.11+)
+_GraphOpT = TypeVar("_GraphOpT", bound="GraphOp")
 class GraphOp:
     """Base class for ONNX-subgraph operators backed by an `IOBindingRunner`."""
 
@@ -784,7 +786,7 @@ class GraphOp:
         """Release the underlying `IOBindingRunner`."""
         self._runner.close()
 
-    def __enter__(self) -> Self:
+    def __enter__(self: _GraphOpT) -> _GraphOpT:
         self._runner._require_open()
         return self
 

@@ -1,9 +1,10 @@
 from __future__ import annotations
 
+from dataclasses import dataclass
 import logging
 import mmap
 from pathlib import Path
-from typing import Any
+from typing import Any, Self
 
 from huggingface_hub import hf_hub_download
 import numpy as np
@@ -23,7 +24,35 @@ except ImportError:
 
 logger = logging.getLogger(__name__)
 
-from .tensor import DeviceTensor, as_device_tensor
+from .tensor import DeviceTensor, _ORT_DTYPE_MAP, as_device_tensor
+
+@dataclass(frozen=True)
+class TensorSpec:
+    """Metadata describing an ONNX graph input or output tensor."""
+
+    name: str
+    shape: tuple[int | str, ...]
+    dtype: np.dtype | str
+
+
+def _find_tensor_spec(specs: tuple[TensorSpec, ...], key: str | int, kind: str) -> TensorSpec:
+    """Resolve a `TensorSpec` by positional index or exact tensor name."""
+    if isinstance(key, int) and not isinstance(key, bool):
+        return specs[key]
+    if isinstance(key, str):
+        for spec in specs:
+            if spec.name == key:
+                return spec
+        raise KeyError(f"Unknown {kind} tensor {key!r}. Available: {[s.name for s in specs]}")
+    raise TypeError(f"Tensor lookup key must be str or int, got {type(key).__name__}")
+
+
+def _parse_tensor_spec(node_arg: Any) -> TensorSpec:
+    raw_type = getattr(node_arg, "type", "")
+    dtype: np.dtype | str = _ORT_DTYPE_MAP.get(raw_type, str(raw_type))
+    raw_shape = getattr(node_arg, "shape", ()) or ()
+    shape = tuple(int(dim) if isinstance(dim, int) else str(dim) for dim in raw_shape)
+    return TensorSpec(name=node_arg.name, shape=shape, dtype=dtype)
 
 VALID_IO_DEVICES = ("cpu", "cuda")
 ACCELERATED_PROVIDERS_PRIORITY = (
@@ -330,11 +359,11 @@ class IOBindingRunner:
         """
         self.session = session
 
-        self.input_names: list[str] = [inp.name for inp in session.get_inputs()]
-        self.output_names: list[str] = [out.name for out in session.get_outputs()]
-
-        active_provider = session.get_providers()[0]
-        self.device = (
+        self.inputs: tuple[TensorSpec, ...] = tuple(_parse_tensor_spec(inp) for inp in session.get_inputs())
+        self.outputs: tuple[TensorSpec, ...] = tuple(_parse_tensor_spec(out) for out in session.get_outputs())
+        self.providers: tuple[str, ...] = tuple(session.get_providers())
+        active_provider = self.providers[0]
+        self.device: str = (
             "cuda"
             if active_provider.lower() in ("cudaexecutionprovider", "tensorrtexecutionprovider")
             else "cpu"
@@ -349,6 +378,9 @@ class IOBindingRunner:
         else:
             self.device_id = 0
 
+        self.input_names: list[str] = [spec.name for spec in self.inputs]
+        self.output_names: list[str] = [spec.name for spec in self.outputs]
+
         self.io_binding: ort.IOBinding = self.session.io_binding()
         self._bound_output_names: list[str] = []
         self._bound_output_targets: dict[str, tuple[str, int]] = {}
@@ -356,6 +388,14 @@ class IOBindingRunner:
         self._pinned_inputs: dict[str, Any] = {}
         self._pinned_outputs: dict[str, Any] = {}
         self._last_input_sigs: dict[str, tuple[Any, ...]] | None = None
+
+    def input(self, key: str | int = 0) -> TensorSpec:
+        """Return an input `TensorSpec` by index (default `0`) or node name."""
+        return _find_tensor_spec(self.inputs, key, "input")
+
+    def output(self, key: str | int = 0) -> TensorSpec:
+        """Return an output `TensorSpec` by index (default `0`) or node name."""
+        return _find_tensor_spec(self.outputs, key, "output")
 
     @classmethod
     def from_model(
@@ -457,28 +497,6 @@ class IOBindingRunner:
         if self.session is None or self.io_binding is None:
             raise RuntimeError("IOBindingRunner has been closed.")
 
-    def spec(self) -> dict[str, Any]:
-        """Return model graph input/output specifications and active execution providers."""
-        self._require_open()
-
-        def _format_nodes(nodes: list[Any]) -> list[dict[str, Any]]:
-            return [
-                {
-                    "name": node.name,
-                    "shape": list(node.shape) if isinstance(node.shape, (list, tuple)) else node.shape,
-                    "dtype": node.type,
-                }
-                for node in nodes
-            ]
-
-        return {
-            "device": self.device,
-            "device_id": self.device_id,
-            "providers": list(self.session.get_providers()),
-            "inputs": _format_nodes(self.session.get_inputs()),
-            "outputs": _format_nodes(self.session.get_outputs()),
-        }
-
     def clear_binding(self) -> None:
         """Clear all active input and output bindings and release pinned buffer references."""
         if self.io_binding is not None:
@@ -577,7 +595,12 @@ class IOBindingRunner:
                     f"Unsupported output buffer type: {type(buffer).__name__}. "
                     "Expected DeviceTensor or None."
                 )
-            if buffer.ort_value is not None:
+            is_full_ort_value = (
+                buffer.ort_value is not None
+                and buffer.byte_offset == 0
+                and tuple(buffer.ort_value.shape()) == buffer.shape
+            )
+            if is_full_ort_value:
                 resolved_dev = buffer.device if buffer.device in VALID_IO_DEVICES else target_device
                 resolved_dev_id = 0 if resolved_dev == "cpu" else buffer.device_id
                 self.io_binding.bind_ortvalue_output(name, buffer.ort_value)
@@ -692,6 +715,77 @@ class IOBindingRunner:
 
     def __enter__(self) -> IOBindingRunner:
         self._require_open()
+        return self
+
+    def __exit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc_val: BaseException | None,
+        exc_tb: Any | None,
+    ) -> None:
+        self.close()
+
+
+class GraphOp:
+    """Base class for ONNX-subgraph operators backed by an `IOBindingRunner`."""
+
+    def __init__(
+        self,
+        model_bytes: bytes,
+        *,
+        providers: list[str | tuple[str, dict[str, Any]]] | tuple[str, dict[str, Any]] | str | None = None,
+        session_options: ort.SessionOptions | None = None,
+        trt_cache_dir: str | Path | None = None,
+        trt_fp16: bool = True,
+    ) -> None:
+        """Compile serialized subgraph bytes into an `IOBindingRunner`."""
+        self._runner = IOBindingRunner.from_bytes(
+            model_bytes=model_bytes,
+            providers=providers,
+            session_options=session_options,
+            trt_cache_dir=trt_cache_dir,
+            trt_fp16=trt_fp16,
+        )
+
+    @property
+    def inputs(self) -> tuple[TensorSpec, ...]:
+        """Graph input tensor specifications."""
+        return self._runner.inputs
+
+    @property
+    def outputs(self) -> tuple[TensorSpec, ...]:
+        """Graph output tensor specifications."""
+        return self._runner.outputs
+
+    @property
+    def providers(self) -> tuple[str, ...]:
+        """Active execution providers for the underlying session."""
+        return self._runner.providers
+
+    def input(self, key: str | int = 0) -> TensorSpec:
+        """Return an input `TensorSpec` by index (default `0`) or node name."""
+        return self._runner.input(key)
+
+    def output(self, key: str | int = 0) -> TensorSpec:
+        """Return an output `TensorSpec` by index (default `0`) or node name."""
+        return self._runner.output(key)
+
+    @property
+    def device(self) -> str:
+        """Active execution device (`'cpu'` or `'cuda'`)."""
+        return self._runner.device
+
+    @property
+    def device_id(self) -> int:
+        """Active device ordinal."""
+        return self._runner.device_id
+
+    def close(self) -> None:
+        """Release the underlying `IOBindingRunner`."""
+        self._runner.close()
+
+    def __enter__(self) -> Self:
+        self._runner._require_open()
         return self
 
     def __exit__(

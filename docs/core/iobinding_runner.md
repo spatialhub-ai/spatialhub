@@ -41,7 +41,7 @@ You do not need `spatialhub.core` just to keep ONNX Runtime inference on the GPU
 
 Use `IOBindingRunner.from_model()` to open a local `.onnx` file—or download one automatically from Hugging Face Hub (including companion external-weight files when a large model is split across multiple files).
 
-Once loaded, `runner.spec()`, `runner.input_names`, and `runner.output_names` tell you the exact input names, expected shapes, and data types (`float32` vs. `float16`) that the graph requires:
+Once loaded, `runner.inputs`, `runner.outputs`, `runner.providers`, `runner.input_names`, and `runner.output_names` tell you the exact input names, expected shapes, and data types (`float32` vs. `float16`) that the graph requires:
 
 ```python title="load_and_inspect.py"
 from spatialhub.core import IOBindingRunner
@@ -51,9 +51,9 @@ with IOBindingRunner.from_model(
     providers="cuda",
 ) as runner:
     print("Running on:", runner.device, "| GPU index:", runner.device_id)
-    print("Expected inputs:", runner.input_names)
-    print("Produced outputs:", runner.output_names)
-    print("Full model spec:", runner.spec())
+    print("Providers:", runner.providers)
+    print("Inputs:", runner.inputs)
+    print("Outputs:", runner.outputs)
 ```
 
 If you already built an `ort.InferenceSession` yourself elsewhere in your app, wrap it directly with `IOBindingRunner(session)`.
@@ -194,6 +194,52 @@ with IOBindingRunner.from_model(
 ```
 
 User-bound buffers stay pinned across future `run()` calls until you call `runner.clear_binding()`. To ask ORT to copy a specific output back to CPU at the end of `run()`, pass `output_device="cpu"` to `run()` or `device="cpu"` to `bind_output()`.
+
+---
+
+## Custom Operators
+
+`IOBindingRunner` works well when calling a model directly with named inputs (`{"images": frame}`). When you build a small, single-purpose GPU operation—such as scaling values, normalizing vectors, or reshaping coordinates—asking every caller to remember raw input and output keys (`"x"` and `"y"`) adds unnecessary noise.
+
+Instead, you can wrap that small ONNX graph inside a Python class so callers simply write `op.run(tensor)`. **`GraphOp`** gives your class that shared foundation:
+
+- **Initialization**: pass serialized ONNX graph bytes (`bytes`) and `providers` to `super().__init__(...)`, and `GraphOp` creates the internal runner (`self._runner`).
+- **Inspection**: callers can read `.device`, `.providers`, `.inputs`, and `.outputs` directly on your operator.
+- **Cleanup**: `.close()` and `with` blocks work the same way as `IOBindingRunner`.
+
+```python title="custom_graph_op.py"
+from pathlib import Path
+import numpy as np
+from spatialhub.core import DeviceTensor, GraphOp, as_device_tensor
+
+
+class ScaleOp(GraphOp):
+    """Wrap an ONNX scaling graph behind a simple run() method."""
+
+    def __init__(self, graph_bytes: bytes, *, providers: str = "cuda") -> None:
+        super().__init__(graph_bytes, providers=providers)
+
+    def run(
+        self,
+        values: DeviceTensor | np.ndarray,
+        *,
+        sync: bool = False,
+    ) -> DeviceTensor:
+        tensor = as_device_tensor(values)
+        if tensor.dtype != np.dtype(np.float32):
+            raise TypeError(f"Expected float32 input, got {tensor.dtype}")
+        return self._runner.run({"x": tensor}, sync=sync)["y"]
+
+
+graph_bytes = Path("ops/scale.onnx").read_bytes()
+sample = np.ones((2, 4), dtype=np.float32)
+
+with ScaleOp(graph_bytes, providers="cuda") as op:
+    print("Device:", op.device, "| Inputs:", op.inputs)
+    scaled = op.run(sample, sync=True)
+```
+
+If an operator creates extra internal runners on demand for special input shapes, override `close()` to call `super().close()` and release those extra runners too.
 
 ---
 

@@ -71,7 +71,7 @@ Choosing between plain ONNX Runtime, raw ORT `IOBinding`, PyTorch, and `spatialh
 
 `spatialhub.core` provides memory handles and a few common subgraphs—it does not implement general math operators (`+`, matrix multiply, sorting, or NMS). When your application needs math beyond this subset without shipping PyTorch:
 
-1. **Export it into `.onnx`**: Bake dense ops (mask decoding, top-k, NMS, custom transforms) inside your model's `.onnx` graph or as a small standalone `.onnx` subgraph run with `IOBindingRunner`.
+1. **Export it into `.onnx`**: Bake dense ops (mask decoding, custom transforms, post-processing) inside your model's `.onnx` graph, or as a standalone `.onnx` subgraph wrapped with `GraphOp` / `IOBindingRunner`.
 2. **Use `moderngl` shaders**: In rendering apps, write custom per-pixel or per-vertex GPU math as GLSL shaders.
 3. **Use NumPy/OpenCV on compact outputs**: Small control tensors—like `(50, 4)` bounding boxes or `(50,)` scores—copy to CPU via `.numpy()` in microseconds, letting you use standard Python, NumPy, SciPy, or OpenCV for tracking, PnP, and filtering.
 
@@ -84,7 +84,7 @@ Treat `spatialhub.core` as independent helpers rather than an all-or-nothing arc
 | Bottleneck You Hit | Helper That Addresses It | Where It Stops |
 | :--- | :--- | :--- |
 | Reducing raw `IOBinding` + pointer boilerplate | `DeviceTensor`, `IOBindingRunner` | Inference binding & TensorRT cache only; you supply math/tracking |
-| `4x` CPU float upload & `K`-box crop loops | `ImagePreprocessor`, `RoiBatcher` | Standard resize/normalize/RoiAlign only (letterboxing is host-padded) |
+| `4x` CPU float upload & `K`-box crop loops | `ImagePreprocessor`, `RoiBatcher` | Standard resize/letterbox/pad/normalize and RoiAlign |
 | Latency spikes when object counts vary (`K`) | `TensorPool` | Leading-axis batch pre-allocation & TensorRT buckets |
 | Pixel & camera $K$ drift across resizes/crops | `Transform2D` | Axis-aligned 2D scale/offset only (no lens distortion or 3D poses) |
 | Slow CPU `meshgrid` depth-to-XYZ conversion | `DepthUnprojector` | Pinhole camera-frame unprojection (no smoothing, ICP, or fusion) |

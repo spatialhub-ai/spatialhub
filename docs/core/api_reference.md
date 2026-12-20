@@ -40,6 +40,16 @@ Complete symbol reference for `spatialhub.core`.
       show_root_heading: true
       show_source: false
 
+::: spatialhub.core.runtime.GraphOp
+    options:
+      show_root_heading: true
+      show_source: false
+
+::: spatialhub.core.runtime.TensorSpec
+    options:
+      show_root_heading: true
+      show_source: false
+
 ::: spatialhub.core.runtime.resolve_execution_providers
     options:
       show_root_heading: true
@@ -80,6 +90,25 @@ Complete symbol reference for `spatialhub.core`.
       show_source: false
 
 ::: spatialhub.core.unproject.normalized_ray_grid
+    options:
+      show_root_heading: true
+      show_source: false
+
+---
+
+## Vector Ops
+
+::: spatialhub.core.ops.L2Normalizer
+    options:
+      show_root_heading: true
+      show_source: false
+
+::: spatialhub.core.ops.CosineSimilarity
+    options:
+      show_root_heading: true
+      show_source: false
+
+::: spatialhub.core.ops.TopK
     options:
       show_root_heading: true
       show_source: false

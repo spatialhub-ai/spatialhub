@@ -10,7 +10,9 @@ import onnxruntime as ort
 import pytest
 
 from spatialhub.core.runtime import (
+    GraphOp,
     IOBindingRunner,
+    TensorSpec,
     create_ort_session,
     resolve_execution_providers,
     resolve_model_path,
@@ -773,7 +775,7 @@ class TestIOBindingMockSession:
         assert runner.input_names == ["in_a"]
         assert runner.output_names == ["out_a"]
 
-    def test_spec_and_lifecycle(self):
+    def test_specs_and_lifecycle(self):
         import numpy as np
 
         mock_sess = _create_mock_session(["in_a"], ["out_a"], lambda outs, feed: [feed["in_a"]])
@@ -782,19 +784,30 @@ class TestIOBindingMockSession:
         mock_sess.get_outputs.return_value[0].shape = [1, 1000]
         mock_sess.get_outputs.return_value[0].type = "tensor(float)"
 
+        expected_inputs = (TensorSpec("in_a", (1, 3, 224, 224), np.dtype("float32")),)
+        expected_outputs = (TensorSpec("out_a", (1, 1000), np.dtype("float32")),)
         with IOBindingRunner(mock_sess) as runner:
-            info = runner.spec()
-            assert info["device"] == "cpu"
-            assert info["device_id"] == 0
-            assert info["providers"] == ["CPUExecutionProvider"]
-            assert info["inputs"] == [{"name": "in_a", "shape": [1, 3, 224, 224], "dtype": "tensor(float)"}]
-            assert info["outputs"] == [{"name": "out_a", "shape": [1, 1000], "dtype": "tensor(float)"}]
+            assert runner.device == "cpu"
+            assert runner.device_id == 0
+            assert runner.providers == ("CPUExecutionProvider",)
+            assert runner.inputs == expected_inputs
+            assert runner.outputs == expected_outputs
+            assert runner.input() == expected_inputs[0]
+            assert runner.input("in_a") == expected_inputs[0]
+            assert runner.output() == expected_outputs[0]
+            assert runner.output("out_a") == expected_outputs[0]
+            with pytest.raises(KeyError, match="Unknown input tensor 'missing'"):
+                runner.input("missing")
+            with pytest.raises(IndexError):
+                runner.output(5)
+            assert runner.input_names == ["in_a"]
+            assert runner.output_names == ["out_a"]
 
-        # close() is idempotent and subsequent operations fail clearly
+        # close() is idempotent; cached specs stay readable while runtime methods fail clearly
         runner.close()
         assert runner.session is None
-        with pytest.raises(RuntimeError, match="IOBindingRunner has been closed"):
-            runner.spec()
+        assert runner.inputs == expected_inputs
+        assert runner.outputs == expected_outputs
         with pytest.raises(RuntimeError, match="IOBindingRunner has been closed"):
             runner.run({"in_a": np.zeros((1,), dtype=np.float32)})
 
@@ -933,3 +946,90 @@ class TestIOBindingRealSession:
         out2 = wrapped.run(feed, sync=True)
         np.testing.assert_allclose(out2["trans"].numpy(), out1["trans"].numpy(), atol=1e-6)
         np.testing.assert_allclose(out2["rot"].numpy(), out1["rot"].numpy(), atol=1e-6)
+
+
+class TestGraphOp:
+    """Tests for the shared GraphOp base class across all ONNX subgraph operators."""
+
+    def test_all_subgraph_ops_inherit_graph_op(self):
+        from spatialhub.core import (
+            CosineSimilarity,
+            DepthUnprojector,
+            ImagePreprocessor,
+            L2Normalizer,
+            RoiBatcher,
+            TopK,
+        )
+
+        for cls in (
+            L2Normalizer,
+            CosineSimilarity,
+            TopK,
+            ImagePreprocessor,
+            RoiBatcher,
+            DepthUnprojector,
+        ):
+            assert issubclass(cls, GraphOp)
+
+    def test_graph_op_specs_device_and_lifecycle(self):
+        from spatialhub.core import (
+            CosineSimilarity,
+            DepthUnprojector,
+            ImagePreprocessor,
+            L2Normalizer,
+            TopK,
+        )
+
+        ops = [
+            L2Normalizer(providers="cpu"),
+            CosineSimilarity(providers="cpu"),
+            TopK(providers="cpu"),
+            ImagePreprocessor(providers="cpu"),
+            DepthUnprojector(height=4, width=4, intrinsics=np.eye(3, dtype=np.float32), providers="cpu"),
+        ]
+        for op in ops:
+            with op as ctx:
+                assert ctx is op
+                assert op.device == "cpu"
+                assert op.device_id == 0
+                assert "CPUExecutionProvider" in op.providers
+                assert isinstance(op.input(), TensorSpec)
+                assert isinstance(op.output(), TensorSpec)
+                assert op.inputs[0] == op.input()
+                assert op.outputs[0] == op.output()
+
+            assert op._runner.session is None
+            # close() is idempotent and cached specs remain readable
+            op.close()
+            assert op.device == "cpu"
+            with pytest.raises(RuntimeError, match="IOBindingRunner has been closed"):
+                with op:
+                    pass
+
+        with pytest.raises(RuntimeError, match="IOBindingRunner has been closed"):
+            ops[0].run(np.ones((2, 4), dtype=np.float32))
+
+    def test_roi_batcher_close_releases_all_lazy_runners(self):
+        from spatialhub.core import RoiBatcher
+
+        batcher = RoiBatcher(output_hw=(4, 4), providers="cpu")
+        assert isinstance(batcher, GraphOp)
+        assert batcher.device == "cpu"
+
+        mock_mask = MagicMock()
+        mock_gs = MagicMock()
+        mock_gs_mask = MagicMock()
+        batcher._mask_runner = mock_mask
+        batcher._gs_runner = mock_gs
+        batcher._gs_mask_runner = mock_gs_mask
+
+        with batcher:
+            pass
+
+        assert batcher._runner.session is None
+        mock_mask.close.assert_called_once()
+        mock_gs.close.assert_called_once()
+        mock_gs_mask.close.assert_called_once()
+        assert batcher._mask_runner is None
+        assert batcher._gs_runner is None
+        assert batcher._gs_mask_runner is None

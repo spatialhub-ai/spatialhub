@@ -47,6 +47,142 @@ class TestImagePreprocessor:
             assert out_fp16.dtype == np.float16
             assert out_fp16.memory_format == "nchw"
 
+    def test_validation_extended_options(self):
+        with pytest.raises(ValueError, match="resize_mode"):
+            ImagePreprocessor(resize_mode="crop", providers="cpu")
+        with pytest.raises(ValueError, match="requires resize_hw"):
+            ImagePreprocessor(resize_mode="letterbox", providers="cpu")
+        with pytest.raises(ValueError, match="pad_to_multiple"):
+            ImagePreprocessor(pad_to_multiple=0, providers="cpu")
+
+    def test_cpu_single_channel_and_pad_to_multiple(self):
+        img = np.full((10, 14, 1), 128, dtype=np.uint8)
+        with ImagePreprocessor(channels=1, pad_to_multiple=8, providers="cpu") as preproc:
+            out_dt = preproc.run(img, sync=True)
+            assert out_dt.shape == (1, 1, 16, 16)
+            assert out_dt.dtype == np.float32
+            assert out_dt.memory_format == "nchw"
+            arr = out_dt.numpy()
+            np.testing.assert_allclose(arr[0, 0, :10, :14], 128.0 / 255.0, rtol=1e-4, atol=1e-4)
+            np.testing.assert_allclose(arr[0, 0, 10:, :], 0.0, atol=1e-6)
+            np.testing.assert_allclose(arr[0, 0, :, 14:], 0.0, atol=1e-6)
+
+    def test_cpu_letterbox_preserves_aspect_ratio(self):
+        # 10x20 image into 20x20 target -> scales to 10x20, pads 5 top and 5 bottom
+        img = np.full((10, 20, 3), 255, dtype=np.uint8)
+        with ImagePreprocessor(
+            resize_hw=(20, 20),
+            resize_mode="letterbox",
+            pad_value=0.0,
+            providers="cpu",
+        ) as preproc:
+            out_dt = preproc.run(img, sync=True)
+            assert out_dt.shape == (1, 3, 20, 20)
+            arr = out_dt.numpy()
+            np.testing.assert_allclose(arr[0, :, :5, :], 0.0, atol=1e-6)
+            np.testing.assert_allclose(arr[0, :, 5:15, :], 1.0, atol=1e-5)
+            np.testing.assert_allclose(arr[0, :, 15:, :], 0.0, atol=1e-6)
+
+    def test_cpu_letterbox_tall_and_asymmetric_padding(self):
+        # tall 20x10 into 20x20 -> pads 5 left and 5 right
+        tall = np.full((20, 10, 3), 255, dtype=np.uint8)
+        with ImagePreprocessor(
+            resize_hw=(20, 20),
+            resize_mode="letterbox",
+            pad_value=0.0,
+            providers="cpu",
+        ) as preproc:
+            out_dt = preproc.run(tall, sync=True)
+            assert out_dt.shape == (1, 3, 20, 20)
+            arr = out_dt.numpy()
+            np.testing.assert_allclose(arr[0, :, :, :5], 0.0, atol=1e-6)
+            np.testing.assert_allclose(arr[0, :, :, 5:15], 1.0, atol=1e-5)
+            np.testing.assert_allclose(arr[0, :, :, 15:], 0.0, atol=1e-6)
+
+        # odd/asymmetric padding: 10x20 into 21x21 -> scale=21/20=1.05 -> new_h=10, new_w=21
+        # total_pad_h=11 -> pad_top=5, pad_bottom=6
+        wide = np.full((2, 10, 20, 3), 200, dtype=np.uint8)
+        with ImagePreprocessor(
+            resize_hw=(21, 21),
+            resize_mode="letterbox",
+            pad_value=0.0,
+            providers="cpu",
+        ) as preproc:
+            out_dt = preproc.run(wide, sync=True)
+            assert out_dt.shape == (2, 3, 21, 21)
+            arr = out_dt.numpy()
+            np.testing.assert_allclose(arr[:, :, :5, :], 0.0, atol=1e-6)
+            np.testing.assert_allclose(arr[:, :, 5:15, :], 200.0 / 255.0, atol=1e-4)
+            np.testing.assert_allclose(arr[:, :, 15:, :], 0.0, atol=1e-6)
+
+    def test_cpu_letterbox_pad_value_with_normalization(self):
+        mean = (0.5, 0.25, 0.0)
+        std = (0.5, 0.5, 1.0)
+        pad_val = 127.5
+        img = np.full((10, 20, 3), 255, dtype=np.uint8)
+        expected_pad = np.array(
+            [((pad_val / 255.0) - m) / s for m, s in zip(mean, std)],
+            dtype=np.float32,
+        ).reshape(1, 3, 1, 1)
+        expected_fg = np.array(
+            [(1.0 - m) / s for m, s in zip(mean, std)],
+            dtype=np.float32,
+        ).reshape(1, 3, 1, 1)
+
+        with ImagePreprocessor(
+            mean=mean,
+            std=std,
+            resize_hw=(20, 20),
+            resize_mode="letterbox",
+            pad_value=pad_val,
+            providers="cpu",
+        ) as preproc:
+            arr = preproc.run(img, sync=True).numpy()
+            assert arr.shape == (1, 3, 20, 20)
+            np.testing.assert_allclose(arr[:, :, :5, :], np.broadcast_to(expected_pad, (1, 3, 5, 20)), atol=1e-5)
+            np.testing.assert_allclose(arr[:, :, 5:15, :], np.broadcast_to(expected_fg, (1, 3, 10, 20)), atol=1e-5)
+            np.testing.assert_allclose(arr[:, :, 15:, :], np.broadcast_to(expected_pad, (1, 3, 5, 20)), atol=1e-5)
+
+    def test_cpu_pad_to_multiple_exact_and_combined_with_resize(self):
+        exact = np.full((2, 16, 24, 1), 64, dtype=np.uint8)
+        with ImagePreprocessor(channels=1, pad_to_multiple=8, providers="cpu") as preproc:
+            out_dt = preproc.run(exact, sync=True)
+            assert out_dt.shape == (2, 1, 16, 24)
+            np.testing.assert_allclose(out_dt.numpy(), 64.0 / 255.0, atol=1e-5)
+
+        # resize_hw=(10, 14) with pad_to_multiple=8 -> padded to (16, 16)
+        img = np.full((6, 8, 3), 255, dtype=np.uint8)
+        with ImagePreprocessor(resize_hw=(10, 14), pad_to_multiple=8, providers="cpu") as preproc:
+            arr = preproc.run(img, sync=True).numpy()
+            assert arr.shape == (1, 3, 16, 16)
+            np.testing.assert_allclose(arr[0, :, :10, :14], 1.0, atol=1e-5)
+            np.testing.assert_allclose(arr[0, :, 10:, :], 0.0, atol=1e-6)
+            np.testing.assert_allclose(arr[0, :, :, 14:], 0.0, atol=1e-6)
+
+    def test_cuda_letterbox_and_pad_to_multiple_fp16(self):
+        if "CUDAExecutionProvider" not in ort.get_available_providers():
+            pytest.skip("CUDAExecutionProvider is not available")
+
+        img = np.full((2, 10, 20, 3), 255, dtype=np.uint8)
+        with ImagePreprocessor(
+            resize_hw=(20, 20),
+            resize_mode="letterbox",
+            pad_to_multiple=16,
+            pad_value=0.0,
+            output_dtype=np.float16,
+            providers="cuda",
+        ) as preproc:
+            out_gpu = preproc.run(img, sync=True)
+            assert out_gpu.device == "cuda"
+            assert out_gpu.dtype == np.float16
+            # letterbox -> 20x20, pad_to_multiple=16 -> 32x32
+            assert out_gpu.shape == (2, 3, 32, 32)
+            arr = out_gpu.numpy()
+            np.testing.assert_allclose(arr[:, :, :5, :20], 0.0, atol=1e-3)
+            np.testing.assert_allclose(arr[:, :, 5:15, :20], 1.0, atol=1e-3)
+            np.testing.assert_allclose(arr[:, :, 20:, :], 0.0, atol=1e-3)
+            np.testing.assert_allclose(arr[:, :, :, 20:], 0.0, atol=1e-3)
+
 
 class TestRoiBatcher:
     """Tests RoiAlign cropping, empty-box short-circuiting, and GPU chaining."""

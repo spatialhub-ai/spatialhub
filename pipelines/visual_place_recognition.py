@@ -1,11 +1,4 @@
-"""Single-query Visual Place Recognition, 6-DoF Verification, and Point-Cloud Fusion.
-
-Demonstrates how `spatialhub.core` (`ImagePreprocessor`, `IOBindingRunner`,
-`L2Normalizer`, `CosineSimilarity`, `TopK`, `Transform2D`, `DepthUnprojector`),
-`spatialhub.structures` (`FeatureEmbedding`, `KeypointMatches`, `DepthMap`,
-`CameraIntrinsics`, `RigidTransform3D`), and `spatialhub.utils` connect two ONNX
-models with GPU-resident intermediate tensors and calibrated RGB-D alignment.
-"""
+"""Single-query Visual Place Recognition, 6-DoF verification, and point-cloud fusion using spatialhub.core."""
 
 from __future__ import annotations
 

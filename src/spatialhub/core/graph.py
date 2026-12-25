@@ -14,10 +14,9 @@ ONNX_ELEM_TYPE_MAP: dict[np.dtype, int] = {
     np.dtype(np.int8): 3,
     np.dtype(np.int32): 6,
     np.dtype(np.int64): 7,
+    np.dtype(np.bool_): 9,
     np.dtype(np.float16): 10,
 }
-
-ONNX_DTYPE_CODE_MAP: dict[np.dtype, int] = ONNX_ELEM_TYPE_MAP
 
 
 def _varint(value: int) -> bytes:
@@ -47,7 +46,7 @@ def _field_str(field: int, text: str) -> bytes:
     return _field_bytes(field, text.encode("utf-8"))
 
 
-def make_value_info(name: str, dtype: np.dtype | type, dims: Sequence[int | str]) -> bytes:
+def _make_value_info(name: str, dtype: np.dtype | type, dims: Sequence[int | str]) -> bytes:
     """Serialize an ONNX ValueInfoProto for a tensor input or output."""
     elem_type = ONNX_ELEM_TYPE_MAP[np.dtype(dtype)]
     shape_bytes = b"".join(
@@ -59,7 +58,7 @@ def make_value_info(name: str, dtype: np.dtype | type, dims: Sequence[int | str]
     return _field_str(1, name) + _field_bytes(2, type_proto)
 
 
-def make_initializer(name: str, array: np.ndarray) -> bytes:
+def _make_initializer(name: str, array: np.ndarray) -> bytes:
     """Serialize a NumPy array as an ONNX TensorProto initializer."""
     arr = np.ascontiguousarray(array)
     elem_type = ONNX_ELEM_TYPE_MAP[arr.dtype]
@@ -71,12 +70,28 @@ def make_initializer(name: str, array: np.ndarray) -> bytes:
 
 
 def attr_int(name: str, value: int) -> bytes:
-    """Serialize an integer AttributeProto (type=INT)."""
+    """Serialize an integer ONNX `AttributeProto` (`type=INT`).
+
+    Args:
+        name: ONNX attribute key name.
+        value: Integer attribute value.
+
+    Returns:
+        Serialized `AttributeProto` bytes.
+    """
     return _field_str(1, name) + _field_varint(3, int(value)) + _field_varint(20, 2)
 
 
 def attr_ints(name: str, values: Sequence[int]) -> bytes:
-    """Serialize an integer list AttributeProto (type=INTS)."""
+    """Serialize an integer-list ONNX `AttributeProto` (`type=INTS`).
+
+    Args:
+        name: ONNX attribute key name.
+        values: Sequence of integer attribute values.
+
+    Returns:
+        Serialized `AttributeProto` bytes.
+    """
     parts = [_field_str(1, name)]
     parts.extend(_field_varint(8, int(v)) for v in values)
     parts.append(_field_varint(20, 7))
@@ -84,16 +99,32 @@ def attr_ints(name: str, values: Sequence[int]) -> bytes:
 
 
 def attr_float(name: str, value: float) -> bytes:
-    """Serialize a float AttributeProto (type=FLOAT)."""
+    """Serialize a float ONNX `AttributeProto` (`type=FLOAT`).
+
+    Args:
+        name: ONNX attribute key name.
+        value: Floating-point attribute value.
+
+    Returns:
+        Serialized `AttributeProto` bytes.
+    """
     return _field_str(1, name) + _varint((2 << 3) | 5) + struct.pack("<f", float(value)) + _field_varint(20, 1)
 
 
 def attr_str(name: str, value: str) -> bytes:
-    """Serialize a string AttributeProto (type=STRING)."""
+    """Serialize a string ONNX `AttributeProto` (`type=STRING`).
+
+    Args:
+        name: ONNX attribute key name.
+        value: UTF-8 string attribute value.
+
+    Returns:
+        Serialized `AttributeProto` bytes.
+    """
     return _field_str(1, name) + _field_bytes(4, value.encode("utf-8")) + _field_varint(20, 3)
 
 
-def make_node(
+def _make_node(
     op_type: str,
     inputs: Sequence[str],
     outputs: Sequence[str],
@@ -107,7 +138,7 @@ def make_node(
     return b"".join(parts)
 
 
-def build_onnx_model(
+def _build_onnx_model(
     graph_name: str,
     nodes: Sequence[bytes],
     inputs: Sequence[bytes],
@@ -223,7 +254,7 @@ class GraphBuilder:
         if key in self._const_cache:
             return self._const_cache[key]
         name = self.unique(hint)
-        self._initializers.append(make_initializer(name, arr))
+        self._initializers.append(_make_initializer(name, arr))
         tensor = GraphTensor(name=name, dtype=arr.dtype, shape=arr.shape)
         self._const_cache[key] = tensor
         return tensor
@@ -251,7 +282,7 @@ class GraphBuilder:
             GraphTensor(name=self.unique(hint), dtype=np.dtype(dtype), shape=tuple(shape))
             for hint, dtype, shape in outputs
         )
-        self._nodes.append(make_node(op_type, in_names, [t.name for t in out_tensors], attributes))
+        self._nodes.append(_make_node(op_type, in_names, [t.name for t in out_tensors], attributes))
         return out_tensors[0] if len(out_tensors) == 1 else out_tensors
 
     def build(
@@ -280,16 +311,27 @@ class GraphBuilder:
                     out_list.append(tensor)
                 else:
                     # Insert Identity only when exposing a wire under a custom public output name
-                    nodes.append(make_node("Identity", [tensor.name], [pub_name]))
+                    nodes.append(_make_node("Identity", [tensor.name], [pub_name]))
                     out_list.append(GraphTensor(name=pub_name, dtype=tensor.dtype, shape=tensor.shape))
         else:
             out_list = [outputs] if isinstance(outputs, GraphTensor) else list(outputs)
-        return build_onnx_model(
+        return _build_onnx_model(
             self._name,
             nodes=nodes,
-            inputs=[make_value_info(inp.name, inp.dtype, inp.shape) for inp in self._inputs],
-            outputs=[make_value_info(out.name, out.dtype, out.shape) for out in out_list],
+            inputs=[_make_value_info(inp.name, inp.dtype, inp.shape) for inp in self._inputs],
+            outputs=[_make_value_info(out.name, out.dtype, out.shape) for out in out_list],
             initializers=self._initializers,
             opset_version=opset_version,
             ir_version=ir_version,
         )
+
+
+__all__ = [
+    "GraphBuilder",
+    "GraphTensor",
+    "ONNX_ELEM_TYPE_MAP",
+    "attr_float",
+    "attr_int",
+    "attr_ints",
+    "attr_str",
+]

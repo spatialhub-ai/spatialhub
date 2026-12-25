@@ -8,7 +8,9 @@ from typing import Any, Literal
 import numpy as np
 import onnxruntime as ort
 
-from ._onnx_builder import (
+from . import blocks
+from .graph import (
+    GraphBuilder,
     attr_float,
     attr_int,
     attr_ints,
@@ -20,7 +22,6 @@ from ._onnx_builder import (
 )
 from .runtime import GraphOp, IOBindingRunner
 from .tensor import DeviceTensor, as_device_tensor
-from .view import Transform2D
 
 
 class ImagePreprocessor(GraphOp):
@@ -103,178 +104,22 @@ class ImagePreprocessor(GraphOp):
         if pad_to_multiple is not None and int(pad_to_multiple) <= 0:
             raise ValueError(f"pad_to_multiple must be positive, got {pad_to_multiple}")
         self._pad_to_multiple = int(pad_to_multiple) if pad_to_multiple is not None else None
-
-        mean_arr = np.asarray(resolved_mean, dtype=np.float32).reshape(1, ch, 1, 1)
-        std_arr = np.asarray(resolved_std, dtype=np.float32).reshape(1, ch, 1, 1)
-        # fold pixel_scale / std and mean / std into one Mul + Sub pair
-        scale_arr = (np.float32(pixel_scale) / std_arr).astype(out_np_dtype)
-        bias_arr = (mean_arr / std_arr).astype(out_np_dtype)
-
-        nodes: list[bytes] = []
-        initializers: list[bytes] = [
-            make_initializer("norm_scale", scale_arr),
-            make_initializer("norm_bias", bias_arr),
-        ]
-
-        # NHWC -> NCHW
-        nodes.append(
-            make_node(
-                "Transpose",
-                ["image_nhwc"],
-                ["image_nchw_raw"],
-                [
-                    attr_ints("perm", [0, 3, 1, 2]),
-                ],
-            )
-        )
-        cur_name = "image_nchw_raw"
-
-        if in_np_dtype != out_np_dtype:
-            cast_to = 10 if out_np_dtype == np.dtype(np.float16) else 1
-            nodes.append(make_node("Cast", [cur_name], ["image_nchw_cast"], [attr_int("to", cast_to)]))
-            cur_name = "image_nchw_cast"
-
-        needs_pad_const = (resize_mode == "letterbox") or (self._pad_to_multiple is not None)
-        if needs_pad_const:
-            initializers.append(make_initializer("pad_const", np.array(pad_value, dtype=out_np_dtype)))
-
+        
+        gb = GraphBuilder("gpu_image_preprocessor")
+        cur = gb.input("image_nhwc", in_np_dtype, ("N", "H", "W", ch))
+        cur = blocks.transpose(gb, cur, (0, 3, 1, 2))
+        cur = blocks.cast(gb, cur, out_np_dtype)
         if self._resize_hw is not None:
-            out_h, out_w = self._resize_hw
-            initializers.append(make_initializer("roi_empty", np.empty((0,), dtype=np.float32)))
-            initializers.append(make_initializer("scales_empty", np.empty((0,), dtype=np.float32)))
-            initializers.append(make_initializer("idx_0", np.array([0], dtype=np.int64)))
-            initializers.append(make_initializer("idx_1", np.array([1], dtype=np.int64)))
-            nodes.append(make_node("Shape", [cur_name], ["in_shape"]))
-            nodes.append(make_node("Slice", ["in_shape", "idx_0", "idx_1"], ["batch_dim"]))
-
             if resize_mode == "resize":
-                # keep batch dim dynamic by extracting N from input shape and concatenating with [C, out_h, out_w]
-                initializers.append(make_initializer("chw_tail", np.array([ch, out_h, out_w], dtype=np.int64)))
-                nodes.append(make_node("Concat", ["batch_dim", "chw_tail"], ["dyn_sizes"], [attr_int("axis", 0)]))
-                nodes.append(
-                    make_node(
-                        "Resize",
-                        [cur_name, "roi_empty", "scales_empty", "dyn_sizes"],
-                        ["image_resized"],
-                        [
-                            attr_str("coordinate_transformation_mode", "half_pixel"),
-                            attr_str("mode", "linear"),
-                        ],
-                    )
-                )
-                cur_name = "image_resized"
+                cur = blocks.resize(gb, cur, self._resize_hw)
             else:
-                initializers.append(make_initializer("idx_2", np.array([2], dtype=np.int64)))
-                initializers.append(make_initializer("idx_4", np.array([4], dtype=np.int64)))
-                initializers.append(make_initializer("dst_hw_f32", np.array([out_h, out_w], dtype=np.float32)))
-                initializers.append(make_initializer("dst_hw_i64", np.array([out_h, out_w], dtype=np.int64)))
-                initializers.append(make_initializer("c_dim", np.array([ch], dtype=np.int64)))
-                initializers.append(make_initializer("one_i64", np.array([1], dtype=np.int64)))
-                initializers.append(make_initializer("two_i64", np.array([2], dtype=np.int64)))
-                initializers.append(make_initializer("zero_pair", np.array([0, 0], dtype=np.int64)))
-
-                nodes.append(make_node("Slice", ["in_shape", "idx_2", "idx_4"], ["src_hw_i64"]))
-                nodes.append(make_node("Cast", ["src_hw_i64"], ["src_hw_f32"], [attr_int("to", 1)]))
-                nodes.append(make_node("Div", ["dst_hw_f32", "src_hw_f32"], ["hw_ratios"]))
-                nodes.append(make_node("ReduceMin", ["hw_ratios"], ["lb_scale"], [attr_int("keepdims", 1)]))
-                nodes.append(make_node("Mul", ["src_hw_f32", "lb_scale"], ["scaled_hw_f32"]))
-                nodes.append(make_node("Round", ["scaled_hw_f32"], ["rounded_hw_f32"]))
-                nodes.append(make_node("Cast", ["rounded_hw_f32"], ["rounded_hw_i64"], [attr_int("to", 7)]))
-                nodes.append(make_node("Max", ["rounded_hw_i64", "one_i64"], ["clamped_hw_low"]))
-                nodes.append(make_node("Min", ["clamped_hw_low", "dst_hw_i64"], ["new_hw_i64"]))
-                nodes.append(
-                    make_node("Concat", ["batch_dim", "c_dim", "new_hw_i64"], ["lb_sizes"], [attr_int("axis", 0)])
-                )
-                nodes.append(
-                    make_node(
-                        "Resize",
-                        [cur_name, "roi_empty", "scales_empty", "lb_sizes"],
-                        ["image_resized"],
-                        [
-                            attr_str("coordinate_transformation_mode", "half_pixel"),
-                            attr_str("mode", "linear"),
-                        ],
-                    )
-                )
-                nodes.append(make_node("Sub", ["dst_hw_i64", "new_hw_i64"], ["total_pad_hw"]))
-                nodes.append(make_node("Div", ["total_pad_hw", "two_i64"], ["pad_before_hw"]))
-                nodes.append(make_node("Sub", ["total_pad_hw", "pad_before_hw"], ["pad_after_hw"]))
-                nodes.append(
-                    make_node(
-                        "Concat",
-                        ["zero_pair", "pad_before_hw", "zero_pair", "pad_after_hw"],
-                        ["lb_pads"],
-                        [attr_int("axis", 0)],
-                    )
-                )
-                nodes.append(
-                    make_node(
-                        "Pad",
-                        ["image_resized", "lb_pads", "pad_const"],
-                        ["image_letterboxed"],
-                        [attr_str("mode", "constant")],
-                    )
-                )
-                cur_name = "image_letterboxed"
-
+                cur = blocks.letterbox(gb, cur, self._resize_hw, pad_value=pad_value)
         if self._pad_to_multiple is not None:
-            m = self._pad_to_multiple
-            # only emit dynamic Mod/Pad when resize_hw is unset or not already divisible by m
-            emit_align_pad = self._resize_hw is None or (
-                self._resize_hw[0] % m != 0 or self._resize_hw[1] % m != 0
-            )
-            if emit_align_pad:
-                if self._resize_hw is None or resize_mode != "letterbox":
-                    initializers.append(make_initializer("idx_2", np.array([2], dtype=np.int64)))
-                    initializers.append(make_initializer("idx_4", np.array([4], dtype=np.int64)))
-                    initializers.append(make_initializer("zero_pair", np.array([0, 0], dtype=np.int64)))
-                initializers.append(make_initializer("align_mult", np.array([m], dtype=np.int64)))
-                initializers.append(make_initializer("zero_quad", np.array([0, 0, 0, 0], dtype=np.int64)))
-                nodes.append(make_node("Shape", [cur_name], ["align_in_shape"]))
-                nodes.append(make_node("Slice", ["align_in_shape", "idx_2", "idx_4"], ["cur_hw_i64"]))
-                nodes.append(make_node("Mod", ["cur_hw_i64", "align_mult"], ["hw_rem"]))
-                nodes.append(make_node("Sub", ["align_mult", "hw_rem"], ["hw_diff"]))
-                nodes.append(make_node("Mod", ["hw_diff", "align_mult"], ["pad_rem_hw"]))
-                nodes.append(
-                    make_node(
-                        "Concat",
-                        ["zero_quad", "zero_pair", "pad_rem_hw"],
-                        ["align_pads"],
-                        [attr_int("axis", 0)],
-                    )
-                )
-                nodes.append(
-                    make_node(
-                        "Pad",
-                        [cur_name, "align_pads", "pad_const"],
-                        ["image_aligned"],
-                        [attr_str("mode", "constant")],
-                    )
-                )
-                cur_name = "image_aligned"
+            cur = blocks.pad_to_multiple(gb, cur, self._pad_to_multiple, pad_value=pad_value)
+        cur = blocks.normalize(gb, cur, mean=resolved_mean, std=resolved_std, scale=pixel_scale)
 
-        nodes.append(make_node("Mul", [cur_name, "norm_scale"], ["image_scaled"]))
-        nodes.append(make_node("Sub", ["image_scaled", "norm_bias"], ["image_nchw"]))
-
-        if self._resize_hw is not None:
-            out_h, out_w = self._resize_hw
-            if self._pad_to_multiple is not None:
-                m = self._pad_to_multiple
-                out_h = ((out_h + m - 1) // m) * m
-                out_w = ((out_w + m - 1) // m) * m
-            out_dims: list[int | str] = ["N", ch, out_h, out_w]
-        else:
-            out_dims = ["N", ch, "H_out", "W_out"]
-
-        model_bytes = build_onnx_model(
-            "gpu_image_preprocessor",
-            nodes=nodes,
-            inputs=[make_value_info("image_nhwc", in_np_dtype, ["N", "H", "W", self._channels])],
-            outputs=[make_value_info("image_nchw", out_np_dtype, out_dims)],
-            initializers=initializers,
-        )
         super().__init__(
-            model_bytes,
+            gb.build({"image_nchw": cur}),
             providers=providers,
             session_options=session_options,
             trt_cache_dir=trt_cache_dir,
@@ -300,29 +145,6 @@ class ImagePreprocessor(GraphOp):
 
         out = self._runner.run({"image_nhwc": dt}, sync=sync)["image_nchw"]
         return out.view(out.shape, memory_format="nchw")
-
-    def transform_for(self, source_hw: tuple[int, int]) -> Transform2D:
-        """Return the `Transform2D` mapping `(height, width)` source pixels into preprocessed coordinates."""
-        src_h, src_w = int(source_hw[0]), int(source_hw[1])
-        if src_h <= 0 or src_w <= 0:
-            raise ValueError(f"source_hw dimensions must be positive, got {source_hw}")
-        if self._resize_hw is None:
-            return Transform2D.identity((src_h, src_w))
-        if self._resize_mode == "resize":
-            return Transform2D.from_resize((src_h, src_w), self._resize_hw)
-
-        dst_h, dst_w = self._resize_hw
-        scale = min(dst_h / float(src_h), dst_w / float(src_w))
-        new_h = min(dst_h, max(1, int(round(src_h * scale))))
-        new_w = min(dst_w, max(1, int(round(src_w * scale))))
-        pad_y = float((dst_h - new_h) // 2)
-        pad_x = float((dst_w - new_w) // 2)
-        return Transform2D(
-            source_hw=(src_h, src_w),
-            target_hw=(dst_h, dst_w),
-            scale_xy=(new_w / float(src_w), new_h / float(src_h)),
-            offset_xy=(pad_x, pad_y),
-        )
 
 
 class RoiBatcher(GraphOp):

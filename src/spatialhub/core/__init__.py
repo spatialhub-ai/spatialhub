@@ -2,8 +2,18 @@
 
 from __future__ import annotations
 
+from .graph import GraphBuilder, GraphTensor
 from .cuda_gl import CudaGLBuffer, CudaGLTexture, write_gl_buffer
 from .pool import TensorPool
+from .blocks import (
+    cast,
+    convert_color,
+    letterbox,
+    normalize,
+    pad_to_multiple,
+    resize,
+    transpose,
+)
 from .preproc import ImagePreprocessor, RoiBatcher
 from .ops import CosineSimilarity, L2Normalizer, TopK
 from .unproject import DepthUnprojector, normalized_ray_grid
@@ -24,7 +34,9 @@ __all__ = [
     "CudaGLTexture",
     "DeviceTensor",
     "DepthUnprojector",
+    "GraphBuilder",
     "GraphOp",
+    "GraphTensor",
     "ImagePreprocessor",
     "L2Normalizer",
     "RoiBatcher",
@@ -36,9 +48,16 @@ __all__ = [
     "TensorPool",
     "as_device_tensor",
     "as_numpy",
+    "cast",
+    "convert_color",
+    "letterbox",
+    "normalize",
     "normalized_ray_grid",
+    "pad_to_multiple",
     "create_ort_session",
+    "resize",
     "resolve_execution_providers",
     "resolve_model_path",
+    "transpose",
     "write_gl_buffer",
 ]

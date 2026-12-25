@@ -299,34 +299,13 @@ class TestRoiBatcher:
             np.testing.assert_allclose(arr[1, :, :2, :2], 0.0, atol=1e-4)
 
 
-class TestTransformFor:
-    """Tests for ImagePreprocessor.transform_for coordinate mapping."""
+class TestTransform2DParity:
+    """Tests that Transform2D.from_letterbox matches ImagePreprocessor ONNX padding."""
 
-    def test_transform_for_identity_resize_and_letterbox(self):
-        with ImagePreprocessor(pad_to_multiple=32, providers="cpu") as pad_only:
-            t_id = pad_only.transform_for((50, 70))
-            assert t_id.scale_xy == (1.0, 1.0)
-            assert t_id.offset_xy == (0.0, 0.0)
-            pts = np.array([[10.0, 20.0]], dtype=np.float32)
-            np.testing.assert_allclose(t_id.to_source_points(pts), pts)
+    def test_transform_letterbox_matches_actual_onnx_odd_padding(self):
+        from spatialhub.core import Transform2D
 
-        with ImagePreprocessor(resize_hw=(100, 200), resize_mode="resize", pad_to_multiple=32, providers="cpu") as resizer:
-            t_res = resizer.transform_for((50, 100))
-            assert t_res.scale_xy == (2.0, 2.0)
-            assert t_res.offset_xy == (0.0, 0.0)
-            np.testing.assert_allclose(t_res.to_source_points(np.array([[100.0, 50.0]], dtype=np.float32)), [[50.0, 25.0]])
-
-        with ImagePreprocessor(resize_hw=(64, 64), resize_mode="letterbox", providers="cpu") as letterboxer:
-            t_lb = letterboxer.transform_for((32, 64))
-            assert t_lb.scale_xy == (1.0, 1.0)
-            assert t_lb.offset_xy == (0.0, 16.0)
-            np.testing.assert_allclose(t_lb.to_source_points(np.array([[32.0, 32.0]], dtype=np.float32)), [[32.0, 16.0]])
-
-            with pytest.raises(ValueError, match="positive"):
-                letterboxer.transform_for((0, 64))
-
-    def test_transform_for_matches_actual_onnx_letterbox_and_odd_padding(self):
-        # Use odd aspect/padding (31x53 -> 64x64) so integer //2 pad matches transform_for()
+        # Use odd aspect/padding (31x53 -> 64x64) so integer //2 pad parity is exercised
         src = np.zeros((31, 53, 1), dtype=np.uint8)
         src[10, 20, 0] = 255
         with ImagePreprocessor(
@@ -339,7 +318,84 @@ class TestTransformFor:
         ) as preproc:
             out = preproc.run(src, sync=True).numpy()[0, 0]
             y_out, x_out = np.unravel_index(np.argmax(out), out.shape)
-            mapped = preproc.transform_for((31, 53)).to_source_points(
+            mapped = Transform2D.from_letterbox((31, 53), (64, 64)).to_source_points(
                 np.array([[float(x_out), float(y_out)]], dtype=np.float32)
             )[0]
             np.testing.assert_allclose(mapped, [20.0, 10.0], atol=1.0)
+
+
+class TestImageGraphBlocks:
+    """Tests for composable transpose, cast, and convert_color GraphBuilder blocks."""
+
+    def _run_block(self, build_fn, inp: np.ndarray) -> np.ndarray:
+        from spatialhub.core import GraphBuilder, IOBindingRunner
+
+        gb = GraphBuilder("test_block")
+        x = gb.input("in", inp.dtype, ["N" if i == 0 else s for i, s in enumerate(inp.shape)])
+        y = build_fn(gb, x)
+        with IOBindingRunner.from_bytes(gb.build({"out": y}), providers="cpu") as runner:
+            return runner.run({"in": inp}, sync=True)["out"].numpy()
+
+    def test_transpose_and_cast(self):
+        from spatialhub.core import cast, transpose
+
+        img = np.arange(2 * 3 * 4 * 3, dtype=np.uint8).reshape(2, 3, 4, 3)
+        out = self._run_block(lambda gb, x: cast(gb, transpose(gb, x, (0, 3, 1, 2)), np.float16), img)
+        assert out.shape == (2, 3, 3, 4) and out.dtype == np.float16
+        np.testing.assert_allclose(out, np.transpose(img, (0, 3, 1, 2)).astype(np.float16))
+
+    def test_convert_color_modes(self):
+        from spatialhub.core import convert_color, transpose
+
+        rgb = np.array([[[[10, 50, 200], [30, 60, 90]]]], dtype=np.uint8)
+        bgr = self._run_block(lambda gb, x: convert_color(gb, x, "RGB", "BGR", channel_axis=-1), rgb)
+        assert bgr.dtype == np.uint8
+        np.testing.assert_array_equal(bgr, rgb[..., ::-1])
+
+        bgra = self._run_block(lambda gb, x: convert_color(gb, x, "RGB", "BGRA", channel_axis=-1), rgb)
+        assert bgra.shape == (1, 1, 2, 4) and bgra.dtype == np.uint8
+        np.testing.assert_array_equal(bgra[..., :3], rgb[..., ::-1])
+        assert np.all(bgra[..., 3] == 255)
+
+        gray_u8 = self._run_block(lambda gb, x: convert_color(gb, x, "RGB", "GRAY", channel_axis=-1), rgb)
+        gray_f32 = self._run_block(
+            lambda gb, x: convert_color(gb, x, "RGB", "GRAY", channel_axis=-1, dtype=np.float32), rgb
+        )
+        expected_f32 = rgb[..., 0] * 0.299 + rgb[..., 1] * 0.587 + rgb[..., 2] * 0.114
+        assert gray_u8.dtype == np.uint8 and gray_f32.dtype == np.float32
+        np.testing.assert_allclose(gray_f32[..., 0], expected_f32, rtol=1e-5)
+        np.testing.assert_array_equal(gray_u8[..., 0], np.round(expected_f32).astype(np.uint8))
+
+        rgba = self._run_block(
+            lambda gb, x: convert_color(gb, transpose(gb, x, (0, 3, 1, 2)), "GRAY", "RGBA"), gray_u8
+        )
+        assert rgba.shape == (1, 4, 1, 2) and np.all(rgba[:, 3] == 255)
+        np.testing.assert_array_equal(rgba[:, 0], gray_u8[..., 0])
+
+    def test_dynamic_resize_letterbox_pad_and_normalize_noop(self):
+        from spatialhub.core import GraphBuilder, IOBindingRunner, letterbox, normalize, pad_to_multiple, resize, transpose
+
+        img = np.full((1, 10, 20, 3), 200, dtype=np.uint8)
+        gb = GraphBuilder("dyn_spatial")
+        x = gb.input("in", np.uint8, ("N", "H", "W", 3))
+        dst_hw = gb.input("size", np.int64, (2,))
+        mult = gb.input("mult", np.int64, (1,))
+        cur = transpose(gb, x, (0, 3, 1, 2))
+        cur = letterbox(gb, cur, dst_hw, pad_value=0.0)
+        cur = pad_to_multiple(gb, cur, mult, pad_value=0.0)
+        with IOBindingRunner.from_bytes(gb.build({"out": cur}), providers="cpu") as runner:
+            out = runner.run(
+                {
+                    "in": img,
+                    "size": np.array([20, 20], dtype=np.int64),
+                    "mult": np.array([16], dtype=np.int64),
+                },
+                sync=True,
+            )["out"].numpy()
+        assert out.dtype == np.uint8 and out.shape == (1, 3, 32, 32)
+        assert np.all(out[0, :, 5:15, :20] == 200) and np.all(out[0, :, :5, :] == 0)
+
+        gb2 = GraphBuilder("resize_noop")
+        x2 = gb2.input("in", np.float32, ("N", 3, 8, 8))
+        y2 = normalize(gb2, pad_to_multiple(gb2, resize(gb2, x2, (8, 8), mode="nearest"), 8))
+        assert y2.shape == ("N", 3, 8, 8)

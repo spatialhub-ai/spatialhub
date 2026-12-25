@@ -1033,3 +1033,27 @@ class TestGraphOp:
         assert batcher._mask_runner is None
         assert batcher._gs_runner is None
         assert batcher._gs_mask_runner is None
+
+
+def test_graph_builder_and_export_onnx(tmp_path: Path):
+    """Verify GraphBuilder builds valid ONNX bytes with constant deduplication and GraphOp exports it."""
+    from spatialhub.core import GraphBuilder, GraphTensor
+
+    gb = GraphBuilder("scale_add")
+    x = gb.input("x", np.float32, ("N", 3))
+    c1 = gb.const(np.array([2.0, 2.0, 2.0], dtype=np.float32), hint="scale")
+    c2 = gb.const(np.array([2.0, 2.0, 2.0], dtype=np.float32), hint="scale")
+    assert c1 is c2
+    assert isinstance(x, GraphTensor)
+
+    y = gb.node("Mul", [x, c1], [("y", np.float32, ("N", 3))])
+    z = gb.node("Add", [y, c2], [("z", np.float32, ("N", 3))])
+    model_bytes = gb.build({"out": z})
+
+    out_path = tmp_path / "sub" / "scale_add.onnx"
+    with GraphOp(model_bytes, providers="cpu") as op:
+        assert op.export_onnx(out_path) == out_path
+        assert out_path.read_bytes() == op.model_bytes
+        inp = DeviceTensor.from_numpy(np.array([[1.0, 2.0, 3.0]], dtype=np.float32))
+        out = op._runner.run({"x": inp}, sync=True)["out"].numpy()
+        np.testing.assert_allclose(out, [[4.0, 6.0, 8.0]])

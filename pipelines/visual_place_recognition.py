@@ -14,15 +14,17 @@ import onnxruntime as ort
 import trimesh
 
 from spatialhub.core import (
-    CosineSimilarity,
-    DepthUnprojector,
     DeviceTensor,
     IOBindingRunner,
+    TensorPool,
+    Transform2D,
+)
+from spatialhub.graphops import (
+    CosineSimilarity,
+    DepthUnprojector,
     ImagePreprocessor,
     L2Normalizer,
-    TensorPool,
     TopK,
-    Transform2D,
 )
 from spatialhub.structures import (
     CameraIntrinsics,

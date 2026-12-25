@@ -6,7 +6,8 @@ import numpy as np
 import onnxruntime as ort
 import pytest
 
-from spatialhub.core import DeviceTensor, ImagePreprocessor, RoiBatcher
+from spatialhub.core import DeviceTensor
+from spatialhub.graphops import ImagePreprocessor, RoiBatcher
 
 
 class TestImagePreprocessor:

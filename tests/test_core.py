@@ -952,7 +952,7 @@ class TestGraphOp:
     """Tests for the shared GraphOp base class across all ONNX subgraph operators."""
 
     def test_all_subgraph_ops_inherit_graph_op(self):
-        from spatialhub.core import (
+        from spatialhub.graphops import (
             CosineSimilarity,
             DepthUnprojector,
             ImagePreprocessor,
@@ -972,7 +972,7 @@ class TestGraphOp:
             assert issubclass(cls, GraphOp)
 
     def test_graph_op_specs_device_and_lifecycle(self):
-        from spatialhub.core import (
+        from spatialhub.graphops import (
             CosineSimilarity,
             DepthUnprojector,
             ImagePreprocessor,
@@ -1010,7 +1010,7 @@ class TestGraphOp:
             ops[0].run(np.ones((2, 4), dtype=np.float32))
 
     def test_roi_batcher_close_releases_all_lazy_runners(self):
-        from spatialhub.core import RoiBatcher
+        from spatialhub.graphops import RoiBatcher
 
         batcher = RoiBatcher(output_hw=(4, 4), providers="cpu")
         assert isinstance(batcher, GraphOp)

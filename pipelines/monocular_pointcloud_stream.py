@@ -25,14 +25,13 @@ if str(PROJECT_ROOT / "src") not in sys.path:
 
 from spatialhub.core import (
     CudaGLBuffer,
-    DepthUnprojector,
     DeviceTensor,
     IOBindingRunner,
-    ImagePreprocessor,
     Transform2D,
     resolve_model_path,
     write_gl_buffer,
 )
+from spatialhub.graphops import DepthUnprojector, ImagePreprocessor
 from spatialhub.utils import load_image
 from spatialhub.utils.constants import IMAGENET_MEAN, IMAGENET_STD
 

@@ -6,7 +6,8 @@ import numpy as np
 import onnxruntime as ort
 import pytest
 
-from spatialhub.core import CosineSimilarity, DeviceTensor, L2Normalizer, TensorPool, TopK
+from spatialhub.core import DeviceTensor, TensorPool
+from spatialhub.graphops import CosineSimilarity, L2Normalizer, TopK
 
 
 class TestL2Normalizer:
@@ -183,3 +184,20 @@ class TestCosineSimilarityAndTopK:
                 assert indices_gpu.device == "cuda"
                 assert scores_gpu.shape == (1, k)
                 assert np.all(indices_gpu.numpy() < 4)
+
+    def test_combined_l2_similarity_topk_graph_builder(self):
+        from spatialhub.core import GraphBuilder, IOBindingRunner, cosine_similarity, l2_normalize, topk
+
+        gb = GraphBuilder("combined_vpr_search")
+        q = gb.input("queries", np.float16, ("Q", "D"))
+        db = gb.input("database", np.float32, ("N", "D"))
+        k = gb.input("k", np.int64, (1,))
+        sim = cosine_similarity(gb, l2_normalize(gb, q), l2_normalize(gb, db))
+        scores, indices = topk(gb, sim, k)
+
+        queries = np.array([[10.0, 0.0, 0.0], [0.0, 5.0, 5.0]], dtype=np.float16)
+        database = np.array([[1.0, 1.0, 0.0], [3.0, 0.0, 0.0], [0.0, 2.0, 2.0]], dtype=np.float32)
+        with IOBindingRunner.from_bytes(gb.build({"scores": scores, "indices": indices}), providers="cpu") as runner:
+            out = runner.run({"queries": queries, "database": database, "k": np.array([2], np.int64)}, sync=True)
+        np.testing.assert_array_equal(out["indices"].numpy(), [[1, 0], [2, 0]])
+        np.testing.assert_allclose(out["scores"].numpy()[:, 0], [1.0, 1.0], atol=1e-4)

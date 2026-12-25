@@ -10,10 +10,10 @@ import pytest
 
 from spatialhub.core import (
     DeviceTensor,
-    DepthUnprojector,
     normalized_ray_grid,
     write_gl_buffer,
 )
+from spatialhub.graphops import DepthUnprojector
 from spatialhub.utils.camera import unproject_depth_map
 
 

@@ -25,7 +25,8 @@ from pipelines.visual_place_recognition import (
     match_pair,
     verify_pair_pnp,
 )
-from spatialhub.core import ImagePreprocessor, L2Normalizer, TensorSpec, Transform2D
+from spatialhub.core import TensorSpec, Transform2D
+from spatialhub.graphops import ImagePreprocessor, L2Normalizer
 from spatialhub.structures import CameraIntrinsics, DepthMap, KeypointMatches, RigidTransform3D
 from spatialhub.utils import project_points_to_image, save_image
 from spatialhub.utils import project_points_to_image

@@ -67,48 +67,9 @@ Complete symbol reference for `spatialhub.core`.
 
 ---
 
-## Preprocessing & Geometry
-
-::: spatialhub.core.preproc.ImagePreprocessor
-    options:
-      show_root_heading: true
-      show_source: false
-
-::: spatialhub.core.preproc.RoiBatcher
-    options:
-      show_root_heading: true
-      show_source: false
+## Geometry
 
 ::: spatialhub.core.view.Transform2D
-    options:
-      show_root_heading: true
-      show_source: false
-
-::: spatialhub.core.unproject.DepthUnprojector
-    options:
-      show_root_heading: true
-      show_source: false
-
-::: spatialhub.core.unproject.normalized_ray_grid
-    options:
-      show_root_heading: true
-      show_source: false
-
----
-
-## Vector Ops
-
-::: spatialhub.core.ops.L2Normalizer
-    options:
-      show_root_heading: true
-      show_source: false
-
-::: spatialhub.core.ops.CosineSimilarity
-    options:
-      show_root_heading: true
-      show_source: false
-
-::: spatialhub.core.ops.TopK
     options:
       show_root_heading: true
       show_source: false

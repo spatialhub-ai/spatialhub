@@ -8,7 +8,7 @@ from typing import Any, Literal
 import numpy as np
 import onnxruntime as ort
 
-from spatialhub.core import blocks
+from . import blocks
 from spatialhub.core.graph import GraphBuilder
 from spatialhub.core.runtime import GraphOp
 from spatialhub.core.tensor import DeviceTensor, as_device_tensor

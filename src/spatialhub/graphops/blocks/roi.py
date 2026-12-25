@@ -6,7 +6,7 @@ from collections.abc import Sequence
 
 import numpy as np
 
-from ..graph import GraphBuilder, GraphTensor, attr_float, attr_int, attr_ints, attr_str
+from spatialhub.core.graph import GraphBuilder, GraphTensor, attr_float, attr_int, attr_ints, attr_str
 from .image import normalize
 from .tensor import cast
 

@@ -7,7 +7,7 @@ from typing import Literal
 
 import numpy as np
 
-from ..graph import GraphBuilder, GraphTensor, attr_int, attr_str
+from spatialhub.core.graph import GraphBuilder, GraphTensor, attr_int, attr_str
 from .tensor import cast, cast_clamped
 
 _COLOR_CHANNELS: dict[str, tuple[str, ...]] = {

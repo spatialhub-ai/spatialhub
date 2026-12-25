@@ -6,7 +6,7 @@ from collections.abc import Sequence
 
 import numpy as np
 
-from ..graph import ONNX_ELEM_TYPE_MAP, GraphBuilder, GraphTensor, attr_int, attr_ints
+from spatialhub.core.graph import ONNX_ELEM_TYPE_MAP, GraphBuilder, GraphTensor, attr_int, attr_ints
 
 
 def transpose(gb: GraphBuilder, x: GraphTensor, perm: Sequence[int]) -> GraphTensor:

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import numpy as np
 
-from ..graph import GraphBuilder, GraphTensor, attr_int, attr_ints
+from spatialhub.core.graph import GraphBuilder, GraphTensor, attr_int, attr_ints
 from .tensor import cast
 
 

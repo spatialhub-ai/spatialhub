@@ -741,6 +741,7 @@ class GraphOp:
         trt_fp16: bool = True,
     ) -> None:
         """Compile serialized subgraph bytes into an `IOBindingRunner`."""
+        self._model_bytes = model_bytes
         self._runner = IOBindingRunner.from_bytes(
             model_bytes=model_bytes,
             providers=providers,
@@ -748,6 +749,25 @@ class GraphOp:
             trt_cache_dir=trt_cache_dir,
             trt_fp16=trt_fp16,
         )
+
+    @property
+    def model_bytes(self) -> bytes:
+        """Serialized ONNX ModelProto bytes for this operator."""
+        return self._model_bytes
+
+    def export_onnx(self, path: str | Path) -> Path:
+        """Export the serialized ONNX ModelProto bytes to a file.
+
+        Args:
+            path: Destination `.onnx` file path.
+
+        Returns:
+            Resolved destination `Path`.
+        """
+        out_path = Path(path)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_bytes(self._model_bytes)
+        return out_path
 
     @property
     def inputs(self) -> tuple[TensorSpec, ...]:

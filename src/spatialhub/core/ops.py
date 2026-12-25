@@ -8,7 +8,7 @@ from typing import Any
 import numpy as np
 import onnxruntime as ort
 
-from ._onnx_builder import (
+from .graph import (
     attr_int,
     attr_ints,
     build_onnx_model,

@@ -131,9 +131,12 @@ def build_onnx_model(
 
 @dataclass(frozen=True)
 class GraphTensor:
-    """
-    Represents a symbolic tensor in an ONNX graph with a name, dtype, and shape.
-    The shape can contain integers or symbolic dimension names (strings).
+    """Symbolic wire representing an ONNX tensor's name, dtype, and shape during graph construction.
+
+    Attributes:
+        name: Unique ONNX value name inside the graph.
+        dtype: Element NumPy data type supported by `ONNX_ELEM_TYPE_MAP`.
+        shape: Static integer dimensions or symbolic string dimension names.
     """
 
     name: str
@@ -141,6 +144,7 @@ class GraphTensor:
     shape: tuple[int | str, ...]
 
     def __post_init__(self) -> None:
+        """Validate dtype support and normalize shape entries."""
         np_dtype = np.dtype(self.dtype)
         if np_dtype not in ONNX_ELEM_TYPE_MAP:
             raise ValueError(f"Unsupported ONNX tensor dtype {np_dtype}")
@@ -153,6 +157,11 @@ class GraphBuilder:
     """Incremental builder for ONNX subgraphs with automatic naming and constant deduplication."""
 
     def __init__(self, name: str = "graph") -> None:
+        """Initialize an empty ONNX graph builder.
+
+        Args:
+            name: Internal ONNX graph name stored in the serialized `GraphProto`.
+        """
         self._name = name
         self._inputs: list[GraphTensor] = []
         self._nodes: list[bytes] = []
@@ -162,8 +171,13 @@ class GraphBuilder:
         self._counter = 0
 
     def unique(self, hint: str = "tensor") -> str:
-        """
-        Generate a unique tensor name based on the given hint, avoiding collisions with existing names.
+        """Generate a unique tensor or initializer name avoiding collisions.
+
+        Args:
+            hint: Descriptive prefix for the generated name.
+
+        Returns:
+            Unique string identifier registered in the graph namespace.
         """
         while True:
             candidate = f"{hint}_{self._counter}"
@@ -173,8 +187,18 @@ class GraphBuilder:
                 return candidate
 
     def input(self, name: str, dtype: np.dtype | type, shape: Sequence[int | str]) -> GraphTensor:
-        """
-        Register a symbolic input tensor for the graph.
+        """Declare a graph input tensor.
+
+        Args:
+            name: Exact ONNX input tensor name used when feeding data at runtime.
+            dtype: Expected input element NumPy dtype or scalar type.
+            shape: Input dimensions as integers or symbolic dimension names.
+
+        Returns:
+            A `GraphTensor` representing the declared graph input.
+
+        Raises:
+            ValueError: If `name` is already registered in the graph or `dtype` is unsupported.
         """
         if name in self._used_names:
             raise ValueError(f"Tensor name {name!r} is already registered in graph")
@@ -184,10 +208,17 @@ class GraphBuilder:
         return tensor
 
     def const(self, array: np.ndarray, hint: str = "const") -> GraphTensor:
-        """
-        Register a constant tensor in the graph, reusing existing initializers if identical.
+        """Add or reuse a deduplicated constant initializer tensor.
+
+        Args:
+            array: NumPy constant values to embed in the ONNX graph.
+            hint: Descriptive prefix used if a new initializer name is allocated.
+
+        Returns:
+            A `GraphTensor` pointing to the embedded or cached initializer.
         """
         arr = np.ascontiguousarray(array)
+        # Deduplicate identical constants across stages so shared shape indices are emitted once
         key = (arr.dtype, arr.shape, arr.tobytes())
         if key in self._const_cache:
             return self._const_cache[key]
@@ -204,9 +235,16 @@ class GraphBuilder:
         outputs: Sequence[tuple[str, np.dtype | type, Sequence[int | str]]],
         attributes: Sequence[bytes] = (),
     ) -> GraphTensor | tuple[GraphTensor, ...]:
-        """
-        Add a node to the graph with symbolic inputs and outputs.
-        Returns the output GraphTensor(s) corresponding to the node's outputs.
+        """Append an ONNX operator node to the graph.
+
+        Args:
+            op_type: ONNX operator type string (e.g., `"Transpose"`, `"Resize"`, `"Mul"`).
+            inputs: Sequence of `GraphTensor` wires or raw tensor names (e.g., `""` for optional inputs).
+            outputs: Sequence of `(name_hint, dtype, shape)` tuples describing each node output.
+            attributes: Serialized `AttributeProto` bytes created via `attr_*` helpers.
+
+        Returns:
+            A single `GraphTensor` when `len(outputs) == 1`, otherwise a tuple of `GraphTensor`s.
         """
         in_names = [inp.name if isinstance(inp, GraphTensor) else inp for inp in inputs]
         out_tensors = tuple(
@@ -223,9 +261,16 @@ class GraphBuilder:
         opset_version: int = 17,
         ir_version: int = 8,
     ) -> bytes:
-        """
-        Build the ONNX model bytes for the graph with the given outputs.
-        If outputs is a mapping, the keys are used as output names in the ONNX graph.
+        """Serialize the constructed graph into ONNX `ModelProto` bytes.
+
+        Args:
+            outputs: Output `GraphTensor`, sequence of `GraphTensor`s, or `{output_name: GraphTensor}`
+                mapping assigning explicit public ONNX output names.
+            opset_version: Target ONNX operator set version (default: `17`).
+            ir_version: Target ONNX IR version (default: `8`).
+
+        Returns:
+            Serialized ONNX model bytes loadable by `IOBindingRunner.from_bytes` or `GraphOp`.
         """
         nodes = list(self._nodes)
         if isinstance(outputs, Mapping):
@@ -234,6 +279,7 @@ class GraphBuilder:
                 if pub_name == tensor.name:
                     out_list.append(tensor)
                 else:
+                    # Insert Identity only when exposing a wire under a custom public output name
                     nodes.append(make_node("Identity", [tensor.name], [pub_name]))
                     out_list.append(GraphTensor(name=pub_name, dtype=tensor.dtype, shape=tensor.shape))
         else:

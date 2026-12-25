@@ -58,12 +58,12 @@ def cast(gb: GraphBuilder, x: GraphTensor, dtype: np.dtype | type) -> GraphTenso
     return gb.node("Cast", [x], [("cast", target_dtype, x.shape)], [attr_int("to", ONNX_ELEM_TYPE_MAP[target_dtype])])  # type: ignore[return-value]
 
 
-def finalize_dtype(gb: GraphBuilder, x: GraphTensor, target_dtype: np.dtype) -> GraphTensor:
+def cast_clamped(gb: GraphBuilder, x: GraphTensor, target_dtype: np.dtype) -> GraphTensor:
     """
-    Round and clip floating values into [0, 255] before casting back to integer dtypes.
+    Cast tensor `x` to `target_dtype`, rounding and clamping `[0, 255]` for integer targets.
     Args:
         gb: GraphBuilder instance for constructing the graph.
-        x: Input GraphTensor in a floating-point dtype.
+        x: Input GraphTensor in a floating-point or integer dtype.
         target_dtype: Desired output NumPy dtype.
     Returns:
         A GraphTensor cast to `target_dtype`.

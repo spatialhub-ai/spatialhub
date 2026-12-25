@@ -8,7 +8,7 @@ from typing import Literal
 import numpy as np
 
 from ..graph import GraphBuilder, GraphTensor, attr_int, attr_str
-from .tensor import cast, finalize_dtype
+from .tensor import cast, cast_clamped
 
 _COLOR_CHANNELS: dict[str, tuple[str, ...]] = {
     "RGB": ("R", "G", "B"),
@@ -107,7 +107,7 @@ def convert_color(
         w_shape[axis] = 3
         weighted = gb.node("Mul", [work, gb.const(np.array(rgb_w, dtype=calc_dtype).reshape(w_shape), "luma_w")], [("luma_mul", calc_dtype, work.shape)])
         gray = gb.node("ReduceSum", [weighted, gb.const(np.array([axis], dtype=np.int64), "luma_ax")], [("gray", calc_dtype, out_shape)], [attr_int("keepdims", 1)])
-        return finalize_dtype(gb, gray, out_dtype)  # type: ignore[arg-type]
+        return cast_clamped(gb, gray, out_dtype)  # type: ignore[arg-type]
 
     # Expand single-channel GRAY to 3-channel RGB/BGR or 4-channel RGBA/BGRA with opaque alpha
     if src_mode == "GRAY":
@@ -147,6 +147,7 @@ def resize(
     Returns:
         A resized 4D NCHW GraphTensor preserving `x.dtype`.
     """
+    # Validate tensor rank and interpolation mode
     if len(x.shape) != 4:
         raise ValueError(f"Expected 4D NCHW tensor, got shape {x.shape}")
     if mode not in ("linear", "nearest"):
@@ -161,6 +162,8 @@ def resize(
     shape = gb.node("Shape", [work], [("shape", np.int64, (4,))])
     nc = gb.node("Slice", [shape, gb.const(np.array([0], np.int64), "s0"), gb.const(np.array([2], np.int64), "e2")], [("nc", np.int64, (2,))])
     sizes = gb.node("Concat", [nc, hw_tensor], [("sizes", np.int64, (4,))], [attr_int("axis", 0)])
+
+    # Empty `roi` and `scales` inputs are required by opset-17 Resize when specifying `sizes`
     out_shape = (x.shape[0], x.shape[1], out_hw[0], out_hw[1])
     resized = gb.node(
         "Resize",
@@ -168,7 +171,7 @@ def resize(
         [("resized", work.dtype, out_shape)],
         [attr_str("coordinate_transformation_mode", "half_pixel"), attr_str("mode", mode)],
     )
-    return finalize_dtype(gb, resized, x.dtype)  # type: ignore[arg-type]
+    return cast_clamped(gb, resized, x.dtype)  # type: ignore[arg-type]
 
 
 def letterbox(
@@ -188,6 +191,7 @@ def letterbox(
     Returns:
         A letterboxed 4D NCHW GraphTensor preserving `x.dtype`.
     """
+    # Validate tensor rank before inspecting spatial dims
     if len(x.shape) != 4:
         raise ValueError(f"Expected 4D NCHW tensor, got shape {x.shape}")
 
@@ -211,6 +215,7 @@ def letterbox(
     new_hw = gb.node("Min", [new_hw, dst_hw], [("new_hw", np.int64, (2,))])
     lb_sizes = gb.node("Concat", [nc, new_hw], [("lb_sizes", np.int64, (4,))], [attr_int("axis", 0)])
 
+    # Resize the image to the rounded aspect-preserving inner size
     resized = gb.node(
         "Resize",
         [work, gb.const(np.empty((0,), np.float32), "roi"), gb.const(np.empty((0,), np.float32), "scales"), lb_sizes],
@@ -218,16 +223,18 @@ def letterbox(
         [attr_str("coordinate_transformation_mode", "half_pixel"), attr_str("mode", "linear")],
     )
 
-    # Split remaining border padding evenly across top/bottom and left/right
+    # Split remaining border padding evenly across top/bottom and left/right (extra pixel goes after)
     total_pad = gb.node("Sub", [dst_hw, new_hw], [("total_pad", np.int64, (2,))])
     pad_before = gb.node("Div", [total_pad, gb.const(np.array([2], np.int64), "two")], [("pad_before", np.int64, (2,))])
     pad_after = gb.node("Sub", [total_pad, pad_before], [("pad_after", np.int64, (2,))])
+
+    # Format ONNX 8-element pads vector [N_pre, C_pre, H_pre, W_pre, N_post, C_post, H_post, W_post]
     zp = gb.const(np.array([0, 0], np.int64), "zp")
     pads = gb.node("Concat", [zp, pad_before, zp, pad_after], [("lb_pads", np.int64, (8,))], [attr_int("axis", 0)])
     pad_c = gb.const(np.array(pad_value, dtype=work.dtype), "pad_val")
     out_shape = (x.shape[0], x.shape[1], out_hw[0], out_hw[1])
     padded = gb.node("Pad", [resized, pads, pad_c], [("letterboxed", work.dtype, out_shape)], [attr_str("mode", "constant")])
-    return finalize_dtype(gb, padded, x.dtype)  # type: ignore[arg-type]
+    return cast_clamped(gb, padded, x.dtype)  # type: ignore[arg-type]
 
 
 def pad_to_multiple(
@@ -247,6 +254,7 @@ def pad_to_multiple(
     Returns:
         An aligned 4D NCHW GraphTensor preserving `x.dtype`.
     """
+    # Validate tensor rank and alignment multiple
     if len(x.shape) != 4:
         raise ValueError(f"Expected 4D NCHW tensor, got shape {x.shape}")
 
@@ -271,12 +279,14 @@ def pad_to_multiple(
             out_hw = ("H_aligned", "W_aligned")
         mult_t = gb.const(np.array([m], dtype=np.int64), "align_mult")
 
-    # Compute bottom/right padding as (m - (dim % m)) % m for height and width
+    # Compute bottom/right padding as (m - (dim % m)) % m so aligned dims are never over-padded
     shape = gb.node("Shape", [x], [("align_shape", np.int64, (4,))])
     cur_hw = gb.node("Slice", [shape, gb.const(np.array([2], np.int64), "s2"), gb.const(np.array([4], np.int64), "e4")], [("cur_hw", np.int64, (2,))])
     rem = gb.node("Mod", [cur_hw, mult_t], [("hw_rem", np.int64, (2,))])
     diff = gb.node("Sub", [mult_t, rem], [("hw_diff", np.int64, (2,))])
     pad_rem = gb.node("Mod", [diff, mult_t], [("pad_rem", np.int64, (2,))])
+
+    # Build 8-element ONNX pads [0, 0, 0, 0, 0, 0, pad_h, pad_w] applying padding only to bottom/right
     pads = gb.node("Concat", [gb.const(np.array([0, 0, 0, 0], np.int64), "z4"), gb.const(np.array([0, 0], np.int64), "z2"), pad_rem], [("align_pads", np.int64, (8,))], [attr_int("axis", 0)])
     pad_c = gb.const(np.array(pad_value, dtype=x.dtype), "pad_val")
     out_shape = (x.shape[0], x.shape[1], out_hw[0], out_hw[1])
@@ -302,11 +312,13 @@ def normalize(
     Returns:
         A normalized 4D NCHW GraphTensor preserving `x.dtype`.
     """
+    # Validate NCHW layout, static channel count, and floating-point dtype
     if len(x.shape) != 4 or not isinstance(x.shape[1], int):
         raise ValueError(f"Expected 4D NCHW tensor with static channel count, got shape {x.shape}")
     if not np.issubdtype(x.dtype, np.floating):
         raise TypeError(f"normalize requires floating-point tensor, got {x.dtype}")
 
+    # Validate per-channel mean/std counts and ensure std values are strictly positive
     ch = x.shape[1]
     resolved_mean = (0.0,) * ch if mean is None else tuple(float(v) for v in mean)
     resolved_std = (1.0,) * ch if std is None else tuple(float(v) for v in std)

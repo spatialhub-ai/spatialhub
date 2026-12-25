@@ -25,7 +25,7 @@ from pipelines.visual_place_recognition import (
     match_pair,
     verify_pair_pnp,
 )
-from spatialhub.core import ImagePreprocessor, L2Normalizer, TensorSpec
+from spatialhub.core import ImagePreprocessor, L2Normalizer, TensorSpec, Transform2D
 from spatialhub.structures import CameraIntrinsics, DepthMap, KeypointMatches, RigidTransform3D
 from spatialhub.utils import project_points_to_image, save_image
 from spatialhub.utils import project_points_to_image
@@ -237,7 +237,8 @@ class TestMatchPair:
             pad_to_multiple=32,
             providers="cpu",
         ) as preproc:
-            matches = match_pair(mock_matcher, preproc, img_a, img_b)
+            tf = Transform2D.from_letterbox((50, 100), (64, 64))
+            matches = match_pair(mock_matcher, preproc, img_a, img_b, frame_transform=tf)
 
         assert len(matches) == 1
         np.testing.assert_allclose(matches.keypoints_a, [[50.0, 25.0]], atol=1e-4)
@@ -268,7 +269,8 @@ class TestMatchPair:
             pad_to_multiple=32,
             providers="cpu",
         ) as preproc:
-            matches = match_pair(mock_matcher, preproc, img, img)
+            tf = Transform2D.from_resize((40, 60), (80, 120))
+            matches = match_pair(mock_matcher, preproc, img, img, frame_transform=tf)
 
         assert len(matches) == 1
         np.testing.assert_allclose(matches.keypoints_a, [[50.0, 35.0]], atol=1e-4)

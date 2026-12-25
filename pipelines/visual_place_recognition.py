@@ -22,6 +22,7 @@ from spatialhub.core import (
     L2Normalizer,
     TensorPool,
     TopK,
+    Transform2D,
 )
 from spatialhub.structures import (
     CameraIntrinsics,
@@ -273,6 +274,7 @@ def match_pair(
     preprocessor: ImagePreprocessor,
     database_image: np.ndarray,
     query_image: np.ndarray,
+    frame_transform: Transform2D | None = None,
 ) -> KeypointMatches:
     """Batch-preprocess two grayscale images on GPU, run the matcher, and wrap as `KeypointMatches`."""
     database_gray = to_color(database_image, "GRAY")[..., None]
@@ -301,10 +303,10 @@ def match_pair(
             confidence=np.empty((0,), dtype=np.float32),
         )
 
-    # Transform keypoints back to the original image coordinate space and filter out-of-bounds matches
-    frame_transform = preprocessor.transform_for((height, width))
-    keypoints_a = frame_transform.to_source_points(keypoints_a)
-    keypoints_b = frame_transform.to_source_points(keypoints_b)
+    # Transform keypoints back to original image pixels (pad_to_multiple preserves 1:1 origin)
+    resolved_tf = frame_transform if frame_transform is not None else Transform2D.identity((height, width))
+    keypoints_a = resolved_tf.to_source_points(keypoints_a)
+    keypoints_b = resolved_tf.to_source_points(keypoints_b)
 
     in_bounds = (
         (keypoints_a[:, 0] >= 0) & (keypoints_a[:, 0] < width)

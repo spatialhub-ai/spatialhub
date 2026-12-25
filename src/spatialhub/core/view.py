@@ -9,11 +9,8 @@ import numpy as np
 
 @dataclass(frozen=True)
 class Transform2D:
-    """Axis-aligned 2D affine mapping from source image coordinates to target coordinates.
-
-    Represents the forward mapping:
-        x_target = scale_x * x_source + offset_x
-        y_target = scale_y * y_source + offset_y
+    """
+    2D spatial transform mapping source `(height, width)` coordinates into target `(height, width)` coordinates.
     """
 
     source_hw: tuple[int, int]
@@ -39,12 +36,25 @@ class Transform2D:
 
     @classmethod
     def identity(cls, hw: tuple[int, int]) -> Transform2D:
-        """Create an identity transform for `(height, width)`."""
+        """
+        Create an identity transform mapping a `(height, width)` space into itself.
+        Args:
+            hw: `(height, width)` dimensions.
+        Returns:
+            A Transform2D mapping source coordinates into target coordinates with no change.
+        """
         return cls(source_hw=hw, target_hw=hw, scale_xy=(1.0, 1.0), offset_xy=(0.0, 0.0))
 
     @classmethod
     def from_resize(cls, source_hw: tuple[int, int], target_hw: tuple[int, int]) -> Transform2D:
-        """Create a direct resize transform from `source_hw` to `target_hw`."""
+        """
+        Create a transform mapping a source `(height, width)` into a target `(height, width)` via non-aspect-preserving resize.
+        Args:
+            source_hw: Source `(height, width)` dimensions.
+            target_hw: Target `(height, width)` dimensions.
+        Returns:
+            A Transform2D mapping source coordinates into target coordinates.
+        """
         src_h, src_w = int(source_hw[0]), int(source_hw[1])
         dst_h, dst_w = int(target_hw[0]), int(target_hw[1])
         return cls(
@@ -62,16 +72,28 @@ class Transform2D:
         *,
         center: bool = True,
     ) -> Transform2D:
-        """Create an aspect-preserving letterbox transform from `source_hw` to `target_hw`."""
+        """
+        Create an aspect-preserving letterbox transform matching ONNX `letterbox` integer alignment.
+        Args:
+            source_hw: Source `(height, width)` dimensions.
+            target_hw: Target `(height, width)` dimensions.
+            center: Whether to center the resized region with symmetric padding.
+        Returns:
+            A Transform2D mapping source coordinates into letterboxed target coordinates.
+        """
         src_h, src_w = int(source_hw[0]), int(source_hw[1])
         dst_h, dst_w = int(target_hw[0]), int(target_hw[1])
         scale = min(dst_w / float(src_w), dst_h / float(src_h))
-        pad_x = (dst_w - src_w * scale) * 0.5 if center else 0.0
-        pad_y = (dst_h - src_h * scale) * 0.5 if center else 0.0
+
+        # Round resized dimensions and integer-split padding to match ONNX Round + Div(2)
+        new_h = min(dst_h, max(1, int(round(src_h * scale))))
+        new_w = min(dst_w, max(1, int(round(src_w * scale))))
+        pad_x = float((dst_w - new_w) // 2) if center else 0.0
+        pad_y = float((dst_h - new_h) // 2) if center else 0.0
         return cls(
             source_hw=(src_h, src_w),
             target_hw=(dst_h, dst_w),
-            scale_xy=(scale, scale),
+            scale_xy=(new_w / float(src_w), new_h / float(src_h)),
             offset_xy=(pad_x, pad_y),
         )
 
@@ -82,7 +104,15 @@ class Transform2D:
         bbox_xyxy: tuple[float, float, float, float] | np.ndarray,
         target_hw: tuple[int, int],
     ) -> Transform2D:
-        """Create a crop-and-resize transform mapping `bbox_xyxy` in `source_hw` to `target_hw`."""
+        """
+        Create a transform mapping a source `(height, width)` region-of-interest (ROI) into a target `(height, width)` space.
+        Args:
+            source_hw: Source `(height, width)` dimensions.
+            bbox_xyxy: ROI bounding box in source coordinates as `(x1, y1, x2, y2)`.
+            target_hw: Target `(height, width)` dimensions.
+        Returns:
+            A Transform2D mapping source coordinates into target coordinates.
+        """
         x1, y1, x2, y2 = (float(v) for v in bbox_xyxy)
         roi_w = x2 - x1
         roi_h = y2 - y1
@@ -99,7 +129,13 @@ class Transform2D:
         )
 
     def compose(self, prior: Transform2D) -> Transform2D:
-        """Return the composite transform applying `prior` (A -> B) followed by `self` (B -> C)."""
+        """
+        Compose this transform with a prior transform, returning a new Transform2D mapping the prior's source space into this transform's target space.
+        Args:
+            prior: A Transform2D mapping some source space into this transform's source space.
+        Returns:
+            A Transform2D mapping the prior's source space into this transform's target space.
+        """
         if prior.target_hw != self.source_hw:
             raise ValueError(
                 f"Cannot compose transforms with mismatched intermediate size: "
@@ -116,54 +152,93 @@ class Transform2D:
             offset_xy=(tx, ty),
         )
 
-    def to_target_points(self, points_xy: np.ndarray) -> np.ndarray:
-        """Map `(..., 2)` `(x, y)` coordinates from source space into target space."""
+    def _map_points(self, points_xy: np.ndarray, *, inverse: bool) -> np.ndarray:
+        """
+        Map `(..., 2)` `(x, y)` coordinates between source and target spaces.
+        Args:
+            points_xy: Input coordinates in source or target space.
+            inverse: If True, map from target to source; otherwise map from source to target.
+        Returns:
+            Mapped coordinates in the other space.
+        """
         pts = np.asarray(points_xy, dtype=np.float32)
         if pts.ndim < 1 or pts.shape[-1] != 2:
             raise ValueError(f"Expected points_xy with trailing dimension 2, got {pts.shape}")
         scale = np.array(self.scale_xy, dtype=np.float32)
         offset = np.array(self.offset_xy, dtype=np.float32)
-        return pts * scale + offset
+        return (pts - offset) / scale if inverse else pts * scale + offset
+
+    def _map_boxes(self, boxes_xyxy: np.ndarray, *, inverse: bool, clip: bool = False) -> np.ndarray:
+        """
+        Map `(..., 4)` `[x1, y1, x2, y2]` boxes between source and target spaces.
+        Args:
+            boxes_xyxy: Input boxes in source or target space.
+            inverse: If True, map from target to source; otherwise map from source to target.
+            clip: If True, clip mapped boxes to the source space boundaries.
+        Returns:
+            Mapped boxes in the other space.
+        """
+        boxes = np.asarray(boxes_xyxy, dtype=np.float32)
+        if boxes.ndim < 1 or boxes.shape[-1] != 4:
+            raise ValueError(f"Expected boxes_xyxy with trailing dimension 4, got {boxes.shape}")
+        # Reuse point mapping on `[x1, y1, x2, y2]` viewed as two `(x, y)` corners
+        mapped = self._map_points(boxes.reshape(*boxes.shape[:-1], 2, 2), inverse=inverse).reshape(boxes.shape)
+        if inverse and clip:
+            src_h, src_w = self.source_hw
+            mapped = mapped.copy()
+            mapped[..., 0::2] = np.clip(mapped[..., 0::2], 0.0, float(src_w))
+            mapped[..., 1::2] = np.clip(mapped[..., 1::2], 0.0, float(src_h))
+        return mapped
+
+    def to_target_points(self, points_xy: np.ndarray) -> np.ndarray:
+        """
+        Map `(..., 2)` `(x, y)` coordinates from source space into target space.
+        Args:
+            points_xy: Input coordinates in source space.
+        Returns:
+            Mapped coordinates in target space.
+        """
+        return self._map_points(points_xy, inverse=False)
 
     def to_source_points(self, points_xy: np.ndarray) -> np.ndarray:
-        """Map `(..., 2)` `(x, y)` coordinates from target space back into source space."""
-        pts = np.asarray(points_xy, dtype=np.float32)
-        if pts.ndim < 1 or pts.shape[-1] != 2:
-            raise ValueError(f"Expected points_xy with trailing dimension 2, got {pts.shape}")
-        scale = np.array(self.scale_xy, dtype=np.float32)
-        offset = np.array(self.offset_xy, dtype=np.float32)
-        return (pts - offset) / scale
+        """
+        Map `(..., 2)` `(x, y)` coordinates from target space back into source space.
+        Args:
+            points_xy: Input coordinates in target space.
+        Returns:
+            Mapped coordinates in source space.
+        """
+        return self._map_points(points_xy, inverse=True)
 
     def to_target_boxes(self, boxes_xyxy: np.ndarray) -> np.ndarray:
-        """Map `(..., 4)` `[x1, y1, x2, y2]` boxes from source space into target space."""
-        boxes = np.asarray(boxes_xyxy, dtype=np.float32)
-        if boxes.ndim < 1 or boxes.shape[-1] != 4:
-            raise ValueError(f"Expected boxes_xyxy with trailing dimension 4, got {boxes.shape}")
-        sx, sy = self.scale_xy
-        tx, ty = self.offset_xy
-        scale = np.array([sx, sy, sx, sy], dtype=np.float32)
-        offset = np.array([tx, ty, tx, ty], dtype=np.float32)
-        return boxes * scale + offset
+        """
+        Map `(..., 4)` `[x1, y1, x2, y2]` boxes from source space into target space.
+        Args:
+            boxes_xyxy: Input boxes in source space.
+        Returns:
+            Mapped boxes in target space.
+        """
+        return self._map_boxes(boxes_xyxy, inverse=False)
 
     def to_source_boxes(self, boxes_xyxy: np.ndarray, *, clip: bool = False) -> np.ndarray:
-        """Map `(..., 4)` `[x1, y1, x2, y2]` boxes from target space back into source space."""
-        boxes = np.asarray(boxes_xyxy, dtype=np.float32)
-        if boxes.ndim < 1 or boxes.shape[-1] != 4:
-            raise ValueError(f"Expected boxes_xyxy with trailing dimension 4, got {boxes.shape}")
-        sx, sy = self.scale_xy
-        tx, ty = self.offset_xy
-        scale = np.array([sx, sy, sx, sy], dtype=np.float32)
-        offset = np.array([tx, ty, tx, ty], dtype=np.float32)
-        out = (boxes - offset) / scale
-        if clip:
-            src_h, src_w = self.source_hw
-            out = out.copy()
-            out[..., 0::2] = np.clip(out[..., 0::2], 0.0, float(src_w))
-            out[..., 1::2] = np.clip(out[..., 1::2], 0.0, float(src_h))
-        return out
+        """
+        Map `(..., 4)` `[x1, y1, x2, y2]` boxes from target space back into source space.
+        Args:
+            boxes_xyxy: Input boxes in target space.
+            clip: If True, clip mapped boxes to the source space boundaries.
+        Returns:
+            Mapped boxes in source space.
+        """
+        return self._map_boxes(boxes_xyxy, inverse=True, clip=clip)
 
     def transform_intrinsics(self, intrinsics: np.ndarray) -> np.ndarray:
-        """Transform `(..., 3, 3)` camera intrinsics K from source space into target space."""
+        """
+        Transform `(..., 3, 3)` camera intrinsics K from source space into target space.
+        Args:
+            intrinsics: Input camera intrinsics K in source space.
+        Returns:
+            Transformed camera intrinsics K in target space.
+        """
         K = np.asarray(intrinsics, dtype=np.float32)
         if K.ndim < 2 or K.shape[-2:] != (3, 3):
             raise ValueError(f"Expected intrinsics with trailing shape (3, 3), got {K.shape}")

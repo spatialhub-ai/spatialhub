@@ -8,16 +8,10 @@ from typing import Any
 import numpy as np
 import onnxruntime as ort
 
-from .graph import (
-    attr_int,
-    attr_ints,
-    build_onnx_model,
-    make_initializer,
-    make_node,
-    make_value_info,
-)
-from .runtime import GraphOp
-from .tensor import DeviceTensor, as_device_tensor
+from spatialhub.core.blocks.ops import cosine_similarity, l2_normalize, topk
+from spatialhub.core.graph import GraphBuilder
+from spatialhub.core.runtime import GraphOp
+from spatialhub.core.tensor import DeviceTensor, as_device_tensor
 
 
 def _validate_2d_float(name: str, tensor: DeviceTensor, expected_dtype: np.dtype) -> None:
@@ -63,36 +57,14 @@ class L2Normalizer(GraphOp):
 
         self._ndim = int(ndim)
         self._input_dtype = in_np_dtype
-        dims = [f"d{i}" for i in range(self._ndim)]
+        dims = tuple(f"d{i}" for i in range(self._ndim))
 
-        initializers = [
-            make_initializer("eps", np.array(eps, dtype=np.float32)),
-            make_initializer("sum_axes", np.array([-1], dtype=np.int64)),
-        ]
-        nodes: list[bytes] = []
-        cur_name = "vectors"
-        if in_np_dtype == np.dtype(np.float16):
-            nodes.append(make_node("Cast", [cur_name], ["vec_f32"], [attr_int("to", 1)]))
-            cur_name = "vec_f32"
-
-        nodes.extend(
-            [
-                make_node("Mul", [cur_name, cur_name], ["sq"]),
-                make_node("ReduceSum", ["sq", "sum_axes"], ["sq_sum"], [attr_int("keepdims", 1)]),
-                make_node("Sqrt", ["sq_sum"], ["norm"]),
-                make_node("Max", ["norm", "eps"], ["safe_norm"]),
-                make_node("Div", [cur_name, "safe_norm"], ["normalized"]),
-            ]
-        )
-        model_bytes = build_onnx_model(
-            "gpu_l2_normalizer",
-            nodes=nodes,
-            inputs=[make_value_info("vectors", in_np_dtype, dims)],
-            outputs=[make_value_info("normalized", np.float32, dims)],
-            initializers=initializers,
-        )
+        # Build a dynamic-rank ONNX L2-normalization subgraph
+        gb = GraphBuilder("gpu_l2_normalizer")
+        vec = gb.input("vectors", in_np_dtype, dims)
+        out = l2_normalize(gb, vec, eps=eps)
         super().__init__(
-            model_bytes,
+            gb.build({"normalized": out}),
             providers=providers,
             session_options=session_options,
             trt_cache_dir=trt_cache_dir,
@@ -106,13 +78,23 @@ class L2Normalizer(GraphOp):
         out: DeviceTensor | None = None,
         sync: bool = False,
     ) -> DeviceTensor:
-        """L2-normalize `vectors` along the last axis and return `float32` unit vectors."""
+        """L2-normalize `vectors` along the last axis and return `float32` unit vectors.
+
+        Args:
+            vectors: Input floating-point tensor matching configured rank and dtype.
+            out: Optional pre-allocated `float32` output `DeviceTensor` (e.g., a pool slice).
+            sync: Whether to synchronize device execution before returning.
+
+        Returns:
+            Unit-norm `float32` `DeviceTensor` with the same shape as `vectors`.
+        """
         dt = as_device_tensor(vectors)
         if dt.ndim != self._ndim:
             raise ValueError(f"Expected {self._ndim}D tensor, got shape {dt.shape}")
         if dt.dtype != self._input_dtype:
             raise TypeError(f"Expected dtype {self._input_dtype}, got {dt.dtype}")
 
+        # Write directly into caller-provided pre-allocated buffer when given (avoids extra copy)
         if out is not None:
             if out.shape != dt.shape:
                 raise ValueError(f"Expected out shape {dt.shape}, got {out.shape}")
@@ -143,22 +125,21 @@ class CosineSimilarity(GraphOp):
         trt_cache_dir: str | Path | None = None,
         trt_fp16: bool = True,
     ) -> None:
-        """Build an opset-17 ONNX matrix-similarity subgraph bound through IOBindingRunner."""
-        nodes = [
-            make_node("Transpose", ["database"], ["db_t"], [attr_ints("perm", [1, 0])]),
-            make_node("MatMul", ["queries", "db_t"], ["similarity"]),
-        ]
-        model_bytes = build_onnx_model(
-            "gpu_cosine_similarity",
-            nodes=nodes,
-            inputs=[
-                make_value_info("queries", np.float32, ["Q", "D"]),
-                make_value_info("database", np.float32, ["N", "D"]),
-            ],
-            outputs=[make_value_info("similarity", np.float32, ["Q", "N"])],
-        )
+        """Build an opset-17 ONNX matrix-similarity subgraph bound through IOBindingRunner.
+
+        Args:
+            providers: Execution provider specification forwarded to `resolve_execution_providers`.
+            session_options: Optional custom ONNX Runtime SessionOptions.
+            trt_cache_dir: Optional TensorRT engine cache directory.
+            trt_fp16: Enable FP16 when TensorRT caching is configured.
+        """
+        # Assemble pairwise dot-product matrix graph: (Q, D) @ (N, D)^T -> (Q, N)
+        gb = GraphBuilder("gpu_cosine_similarity")
+        q = gb.input("queries", np.float32, ("Q", "D"))
+        db = gb.input("database", np.float32, ("N", "D"))
+        sim = cosine_similarity(gb, q, db)
         super().__init__(
-            model_bytes,
+            gb.build({"similarity": sim}),
             providers=providers,
             session_options=session_options,
             trt_cache_dir=trt_cache_dir,
@@ -172,7 +153,16 @@ class CosineSimilarity(GraphOp):
         *,
         sync: bool = False,
     ) -> DeviceTensor:
-        """Compute `(Q, N)` cosine similarity for L2-normalized `(Q, D)` and `(N, D)` tensors."""
+        """Compute `(Q, N)` cosine similarity for L2-normalized `(Q, D)` and `(N, D)` tensors.
+
+        Args:
+            queries: 2D `float32` query embedding tensor of shape `(Q, D)`.
+            database: 2D `float32` database embedding tensor of shape `(N, D)`.
+            sync: Whether to synchronize device execution before returning.
+
+        Returns:
+            `(Q, N)` `float32` similarity matrix `DeviceTensor`.
+        """
         q_dt = as_device_tensor(queries)
         db_dt = as_device_tensor(database)
         _validate_2d_float("queries", q_dt, np.dtype(np.float32))
@@ -212,35 +202,15 @@ class TopK(GraphOp):
 
         self._ndim = int(ndim)
         self._last_k: int | None = None
-        in_dims = [f"d{i}" for i in range(self._ndim)]
-        out_dims = [*in_dims[:-1], "K"]
+        in_dims = tuple(f"d{i}" for i in range(self._ndim))
 
-        nodes = [
-            make_node(
-                "TopK",
-                ["values", "k"],
-                ["scores", "indices"],
-                [
-                    attr_int("axis", -1),
-                    attr_int("largest", 1 if largest else 0),
-                    attr_int("sorted", 1 if sorted else 0),
-                ],
-            )
-        ]
-        model_bytes = build_onnx_model(
-            "gpu_topk",
-            nodes=nodes,
-            inputs=[
-                make_value_info("values", np.float32, in_dims),
-                make_value_info("k", np.int64, [1]),
-            ],
-            outputs=[
-                make_value_info("scores", np.float32, out_dims),
-                make_value_info("indices", np.int64, out_dims),
-            ],
-        )
+        # Build dynamic-rank TopK graph accepting runtime k tensor
+        gb = GraphBuilder("gpu_topk")
+        vals = gb.input("values", np.float32, in_dims)
+        k_in = gb.input("k", np.int64, (1,))
+        scores, indices = topk(gb, vals, k_in, largest=largest, sorted=sorted)
         super().__init__(
-            model_bytes,
+            gb.build({"scores": scores, "indices": indices}),
             providers=providers,
             session_options=session_options,
             trt_cache_dir=trt_cache_dir,
@@ -254,7 +224,16 @@ class TopK(GraphOp):
         *,
         sync: bool = False,
     ) -> tuple[DeviceTensor, DeviceTensor]:
-        """Return `(scores, indices)` of the top-`k` entries along the last axis (clamped to axis size)."""
+        """Return `(scores, indices)` of the top-`k` entries along the last axis (clamped to axis size).
+
+        Args:
+            values: Input `float32` tensor matching configured rank.
+            k: Number of top entries to select along the last axis.
+            sync: Whether to synchronize device execution before returning.
+
+        Returns:
+            Tuple `(scores, indices)` where `indices` holds `int64` positions along the last axis.
+        """
         dt = as_device_tensor(values)
         if dt.ndim != self._ndim:
             raise ValueError(f"Expected {self._ndim}D tensor, got shape {dt.shape}")
@@ -276,3 +255,10 @@ class TopK(GraphOp):
             reuse_output_bindings=reuse,
         )
         return outputs["scores"], outputs["indices"]
+
+
+__all__ = [
+    "L2Normalizer",
+    "CosineSimilarity",
+    "TopK"
+]

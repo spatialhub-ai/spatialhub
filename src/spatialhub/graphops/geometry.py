@@ -8,43 +8,10 @@ from typing import Any
 import numpy as np
 import onnxruntime as ort
 
-from .graph import (
-    attr_int,
-    attr_ints,
-    build_onnx_model,
-    make_initializer,
-    make_node,
-    make_value_info,
-)
-from .runtime import GraphOp
-from .tensor import DeviceTensor, as_device_tensor
-
-
-def normalized_ray_grid(
-    height: int,
-    width: int,
-    intrinsics: np.ndarray,
-) -> np.ndarray:
-    """Build a `(1, 3, height, width)` float32 normalized camera ray grid `[(u-cx)/fx, (v-cy)/fy, 1]`."""
-    K = np.asarray(intrinsics, dtype=np.float32)
-    if K.shape != (3, 3):
-        raise ValueError(f"Expected intrinsics of shape (3, 3), got {K.shape}")
-    fx = float(K[0, 0])
-    fy = float(K[1, 1])
-    cx = float(K[0, 2])
-    cy = float(K[1, 2])
-    if fx <= 0.0 or fy <= 0.0:
-        raise ValueError(f"Focal lengths must be positive, got fx={fx}, fy={fy}")
-
-    vs, us = np.meshgrid(
-        np.arange(0, height, dtype=np.float32),
-        np.arange(0, width, dtype=np.float32),
-        indexing="ij",
-    )
-    x_norm = (us - cx) / fx
-    y_norm = (vs - cy) / fy
-    z_ones = np.ones((height, width), dtype=np.float32)
-    return np.stack((x_norm, y_norm, z_ones), axis=0)[None, ...].astype(np.float32, copy=False)
+from spatialhub.core.blocks.geometry import unproject_depth
+from spatialhub.core.graph import GraphBuilder
+from spatialhub.core.runtime import GraphOp
+from spatialhub.core.tensor import DeviceTensor, as_device_tensor
 
 
 class DepthUnprojector(GraphOp):
@@ -80,6 +47,7 @@ class DepthUnprojector(GraphOp):
             trt_cache_dir: Optional TensorRT engine cache directory.
             trt_fp16: Enable FP16 when TensorRT caching is configured.
         """
+        # Validate static positive dimensions and supported floating-point input dtype
         if height <= 0 or width <= 0:
             raise ValueError(f"height and width must be positive, got {height}x{width}")
         in_np_dtype = np.dtype(input_dtype)
@@ -91,45 +59,20 @@ class DepthUnprojector(GraphOp):
         self._flatten = bool(flatten)
         self._input_dtype = in_np_dtype
 
-        ray_grid = normalized_ray_grid(self._height, self._width, intrinsics)
-        nodes: list[bytes] = []
-        initializers: list[bytes] = [
-            make_initializer("ray_grid", ray_grid),
-            make_initializer("z_min", np.array(z_min, dtype=np.float32)),
-            make_initializer("z_max", np.array(z_max, dtype=np.float32)),
-            make_initializer("zero", np.array(0.0, dtype=np.float32)),
-        ]
-
-        cur_name = "depth_n1hw"
-        if in_np_dtype == np.dtype(np.float16):
-            nodes.append(make_node("Cast", [cur_name], ["depth_f32"], [attr_int("to", 1)]))
-            cur_name = "depth_f32"
-
-        nodes.append(make_node("GreaterOrEqual", [cur_name, "z_min"], ["ge_min"]))
-        nodes.append(make_node("LessOrEqual", [cur_name, "z_max"], ["le_max"]))
-        nodes.append(make_node("And", ["ge_min", "le_max"], ["valid_mask"]))
-        nodes.append(make_node("Where", ["valid_mask", cur_name, "zero"], ["depth_masked"]))
-        nodes.append(make_node("Mul", ["depth_masked", "ray_grid"], ["xyz_nchw"]))
-        nodes.append(make_node("Transpose", ["xyz_nchw"], ["xyz_nhwc"], [attr_ints("perm", [0, 2, 3, 1])]))
-
-        out_name = "xyz_nhwc"
-        out_dims: list[int | str] = ["N", self._height, self._width, 3]
-        if self._flatten:
-            initializers.append(make_initializer("flat_shape", np.array([0, self._height * self._width, 3], dtype=np.int64)))
-            nodes.append(make_node("Reshape", ["xyz_nhwc", "flat_shape"], ["points_flat"]))
-            out_name = "points_flat"
-            out_dims = ["N", self._height * self._width, 3]
-
-        model_bytes = build_onnx_model(
-            "gpu_depth_unprojector",
-            nodes=nodes,
-            inputs=[make_value_info("depth_n1hw", in_np_dtype, ["N", 1, self._height, self._width])],
-            outputs=[make_value_info(out_name, np.float32, out_dims)],
-            initializers=initializers,
+        # Build a static-H/W ONNX graph embedding the precomputed pinhole ray grid
+        gb = GraphBuilder("gpu_depth_unprojector")
+        depth_in = gb.input("depth_n1hw", in_np_dtype, ("N", 1, self._height, self._width))
+        out = unproject_depth(
+            gb,
+            depth_in,
+            intrinsics,
+            z_min=z_min,
+            z_max=z_max,
+            flatten=self._flatten,
         )
-        self._output_name = out_name
+        self._output_name = out.name
         super().__init__(
-            model_bytes,
+            gb.build(out),
             providers=providers,
             session_options=session_options,
             trt_cache_dir=trt_cache_dir,
@@ -142,11 +85,21 @@ class DepthUnprojector(GraphOp):
         *,
         sync: bool = False,
     ) -> DeviceTensor:
-        """Unproject `(H, W)`, `(N, H, W)`, or `(N, 1, H, W)` depth into `(N, H, W, 3)` or `(N, H*W, 3)`."""
+        """Unproject `(H, W)`, `(N, H, W)`, or `(N, 1, H, W)` depth into `(N, H, W, 3)` or `(N, H*W, 3)`.
+
+        Args:
+            depth: Input metric depth tensor matching configured `(H, W)` and `input_dtype`.
+            sync: Whether to synchronize device execution before returning.
+
+        Returns:
+            `float32` camera-frame 3D point cloud `DeviceTensor` of shape `(N, H, W, 3)`
+            or `(N, H*W, 3)` when `flatten=True`.
+        """
         dt = as_device_tensor(depth)
         if dt.dtype != self._input_dtype:
             raise TypeError(f"Expected depth dtype {self._input_dtype}, got {dt.dtype}")
 
+        # Normalize 2D/3D/4D depth layouts into (N, 1, H, W) using zero-copy tensor views
         if dt.ndim == 2:
             if dt.shape != (self._height, self._width):
                 raise ValueError(f"Expected depth shape {(self._height, self._width)}, got {dt.shape}")
@@ -166,5 +119,4 @@ class DepthUnprojector(GraphOp):
 
 __all__ = [
     "DepthUnprojector",
-    "normalized_ray_grid",
 ]

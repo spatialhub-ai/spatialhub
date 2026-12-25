@@ -338,7 +338,7 @@ class TestImageGraphBlocks:
             return runner.run({"in": inp}, sync=True)["out"].numpy()
 
     def test_transpose_and_cast(self):
-        from spatialhub.core import cast, transpose
+        from spatialhub.graphops.blocks import cast, transpose
 
         img = np.arange(2 * 3 * 4 * 3, dtype=np.uint8).reshape(2, 3, 4, 3)
         out = self._run_block(lambda gb, x: cast(gb, transpose(gb, x, (0, 3, 1, 2)), np.float16), img)
@@ -346,7 +346,7 @@ class TestImageGraphBlocks:
         np.testing.assert_allclose(out, np.transpose(img, (0, 3, 1, 2)).astype(np.float16))
 
     def test_convert_color_modes(self):
-        from spatialhub.core import convert_color, transpose
+        from spatialhub.graphops.blocks import convert_color, transpose
 
         rgb = np.array([[[[10, 50, 200], [30, 60, 90]]]], dtype=np.uint8)
         bgr = self._run_block(lambda gb, x: convert_color(gb, x, "RGB", "BGR", channel_axis=-1), rgb)
@@ -374,7 +374,8 @@ class TestImageGraphBlocks:
         np.testing.assert_array_equal(rgba[:, 0], gray_u8[..., 0])
 
     def test_dynamic_resize_letterbox_pad_and_normalize_noop(self):
-        from spatialhub.core import GraphBuilder, IOBindingRunner, letterbox, normalize, pad_to_multiple, resize, transpose
+        from spatialhub.core import GraphBuilder, IOBindingRunner
+        from spatialhub.graphops.blocks import letterbox, normalize, pad_to_multiple, resize, transpose
 
         img = np.full((1, 10, 20, 3), 200, dtype=np.uint8)
         gb = GraphBuilder("dyn_spatial")

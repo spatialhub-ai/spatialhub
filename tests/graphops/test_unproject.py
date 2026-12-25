@@ -8,12 +8,9 @@ import numpy as np
 import onnxruntime as ort
 import pytest
 
-from spatialhub.core import (
-    DeviceTensor,
-    normalized_ray_grid,
-    write_gl_buffer,
-)
+from spatialhub.core import DeviceTensor, write_gl_buffer
 from spatialhub.graphops import DepthUnprojector
+from spatialhub.graphops.blocks import normalized_ray_grid
 from spatialhub.utils.camera import unproject_depth_map
 
 

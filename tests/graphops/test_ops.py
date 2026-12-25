@@ -186,7 +186,8 @@ class TestCosineSimilarityAndTopK:
                 assert np.all(indices_gpu.numpy() < 4)
 
     def test_combined_l2_similarity_topk_graph_builder(self):
-        from spatialhub.core import GraphBuilder, IOBindingRunner, cosine_similarity, l2_normalize, topk
+        from spatialhub.core import GraphBuilder, IOBindingRunner
+        from spatialhub.graphops.blocks import cosine_similarity, l2_normalize, topk
 
         gb = GraphBuilder("combined_vpr_search")
         q = gb.input("queries", np.float16, ("Q", "D"))

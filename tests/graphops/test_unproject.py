@@ -53,7 +53,7 @@ class TestDepthUnprojector:
 
         # fallback path writes host bytes when interop is None
         fake_gl_buf = MagicMock()
-        cpu_dt = DeviceTensor.from_numpy(np.ones((1, 4, 3), dtype=np.float32))
+        cpu_dt = DeviceTensor(np.ones((1, 4, 3), dtype=np.float32))
         write_gl_buffer(fake_gl_buf, cpu_dt, interop=None)
         fake_gl_buf.write.assert_called_once()
 

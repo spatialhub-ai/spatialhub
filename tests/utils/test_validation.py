@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+from unittest.mock import MagicMock
+
 import numpy as np
+import onnxruntime as ort
 import pytest
 
 from spatialhub.core.tensor import DeviceTensor
@@ -17,7 +20,12 @@ class TestValidateArray:
         validate_array("test", arr, ndim=3, shape_suffix=(3, 3), dtype=np.float32)
 
     def test_valid_device_tensor(self) -> None:
-        dt = DeviceTensor.from_pointer(0x1000, shape=(2, 3, 3), dtype=np.float32, device="cuda")
+        ov = MagicMock(spec=ort.OrtValue)
+        ov.is_tensor.return_value = True
+        ov.data_type.return_value = "tensor(float)"
+        ov.device_name.return_value = "cuda"
+        ov.shape.return_value = [2, 3, 3]
+        dt = DeviceTensor(ov)
         validate_array("test", dt, ndim=3, shape_suffix=(3, 3), dtype=np.floating)
 
         with pytest.raises(ValueError, match="test expected ndim=2, got ndim=3"):

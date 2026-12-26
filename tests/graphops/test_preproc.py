@@ -33,7 +33,6 @@ class TestImagePreprocessor:
             assert isinstance(out_dt, DeviceTensor)
             assert out_dt.shape == (1, 3, 4, 6)
             assert out_dt.dtype == np.float32
-            assert out_dt.memory_format == "nchw"
 
             expected = ((img.astype(np.float32) / 255.0) - np.array(mean, dtype=np.float32)) / np.array(
                 std, dtype=np.float32
@@ -46,7 +45,6 @@ class TestImagePreprocessor:
             out_fp16 = resizer.run(batch, sync=True)
             assert out_fp16.shape == (2, 3, 8, 12)
             assert out_fp16.dtype == np.float16
-            assert out_fp16.memory_format == "nchw"
 
     def test_validation_extended_options(self):
         with pytest.raises(ValueError, match="resize_mode"):
@@ -62,7 +60,6 @@ class TestImagePreprocessor:
             out_dt = preproc.run(img, sync=True)
             assert out_dt.shape == (1, 1, 16, 16)
             assert out_dt.dtype == np.float32
-            assert out_dt.memory_format == "nchw"
             arr = out_dt.numpy()
             np.testing.assert_allclose(arr[0, 0, :10, :14], 128.0 / 255.0, rtol=1e-4, atol=1e-4)
             np.testing.assert_allclose(arr[0, 0, 10:, :], 0.0, atol=1e-6)
@@ -205,7 +202,6 @@ class TestRoiBatcher:
             out_dt = batcher.run(img, boxes, batch_indices=batch_indices, sync=True)
             assert out_dt is not None
             assert out_dt.shape == (2, 3, 4, 4)
-            assert out_dt.memory_format == "nchw"
             arr = out_dt.numpy()
             # (1.0 - 1.0) / 0.5 == 0.0 and (2.0 - 1.0) / 0.5 == 2.0
             np.testing.assert_allclose(arr[0], 0.0, atol=1e-4)
@@ -282,7 +278,7 @@ class TestRoiBatcher:
         img_arr = np.zeros((2, 3, 16, 16), dtype=np.float32)
         img_arr[0, :, :, :] = 1.0
         img_arr[1, :, :, :] = 2.0
-        img_dt = DeviceTensor.from_ortvalue(ort.OrtValue.ortvalue_from_numpy(img_arr, "cpu", 0))
+        img_dt = DeviceTensor(ort.OrtValue.ortvalue_from_numpy(img_arr, "cpu", 0))
 
         boxes = np.array([[0.0, 0.0, 16.0, 16.0], [0.0, 0.0, 16.0, 16.0]], dtype=np.float32)
         batch_indices = np.array([0, 1], dtype=np.int64)

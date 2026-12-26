@@ -10,6 +10,7 @@ import numpy as np
 import pytest
 
 from spatialhub.core import CudaGLBuffer, CudaGLTexture, DeviceTensor
+from spatialhub.core.cuda_gl import CudaGLTensor
 
 try:
     import moderngl
@@ -141,13 +142,12 @@ class TestCudaGLBuffer:
                 assert interop.device_id == 1
                 assert not interop.is_mapped
 
-                with interop.mapped_tensor((2, 4, 4), np.float32, memory_format="chw") as dt:
+                with interop.mapped_tensor((2, 4, 4), np.float32) as dt:
                     assert interop.is_mapped
-                    assert isinstance(dt, DeviceTensor)
+                    assert isinstance(dt, CudaGLTensor)
                     assert dt.device == "cuda"
                     assert dt.device_id == 1
                     assert dt.data_ptr() == 0xABCD0000
-                    assert dt.memory_format == "chw"
 
                     arr = dt.numpy()
                     assert arr.shape == (2, 4, 4)
@@ -161,14 +161,14 @@ class TestCudaGLBuffer:
                 with pytest.raises(RuntimeError):
                     dt.numpy()
 
-                # as_device_tensor requires an active map
+                # as_tensor requires an active map
                 with pytest.raises(RuntimeError, match="must be mapped"):
-                    interop.as_device_tensor((2, 4, 4), np.float32)
+                    interop.as_tensor((2, 4, 4), np.float32)
 
-                # nested mapped() preserves outer mapped state and allows as_device_tensor()
+                # nested mapped() preserves outer mapped state and allows as_tensor()
                 with interop.mapped():
                     assert interop.is_mapped
-                    view = interop.as_device_tensor((2, 4, 4), np.float32)
+                    view = interop.as_tensor((2, 4, 4), np.float32)
                     assert view.data_ptr() == 0xABCD0000
                     with interop.mapped():
                         assert interop.is_mapped
@@ -204,31 +204,47 @@ class TestCudaGLBuffer:
 
         with patch("spatialhub.core.cuda_gl._load_cudart", return_value=fake_lib):
             with CudaGLBuffer(gl_buf) as interop:
-                src_dt = DeviceTensor.from_pointer(0x20000, shape=(4, 4), dtype=np.float32, device="cuda")
+                src_dt = CudaGLTensor(0x20000, shape=(4, 4), dtype=np.float32)
                 interop.copy_from(src_dt)
                 assert fake_lib.memcpy_calls == [(0x10000, 0x20000, 64, 3)]
                 assert not interop.is_mapped
 
-                cpu_dt = DeviceTensor.from_numpy(np.zeros((4, 4), dtype=np.float32))
-                with pytest.raises(ValueError, match="Expected a CUDA DeviceTensor"):
+                cpu_dt = DeviceTensor(np.zeros((4, 4), dtype=np.float32))
+                with pytest.raises(ValueError, match="Expected a CUDA tensor"):
                     interop.copy_from(cpu_dt)
 
-                too_big = DeviceTensor.from_pointer(0x20000, shape=(8, 4), dtype=np.float32, device="cuda")
+                too_big = CudaGLTensor(0x20000, shape=(8, 4), dtype=np.float32)
                 with pytest.raises(ValueError, match="exceeds mapped buffer size"):
                     interop.copy_from(too_big)
 
                 with pytest.raises(ValueError, match="exceeds source tensor"):
                     interop.copy_from(src_dt, nbytes=src_dt.nbytes + 4)
 
-                other_gpu = DeviceTensor.from_pointer(
-                    0x20000, shape=(4, 4), dtype=np.float32, device="cuda", device_id=1
-                )
+                other_gpu = CudaGLTensor(0x20000, shape=(4, 4), dtype=np.float32, device_id=1)
                 with pytest.raises(ValueError, match="Device mismatch"):
                     interop.copy_from(other_gpu)
 
             with CudaGLBuffer(gl_buf, access="read_only") as ro_interop:
                 with pytest.raises(ValueError, match="access='read_only'"):
                     ro_interop.copy_from(src_dt)
+
+    def test_cuda_gl_tensor_validation_and_release(self):
+        with pytest.raises(TypeError, match="integer"):
+            CudaGLTensor(True, shape=(1, 3), dtype=np.float32)
+        with pytest.raises(ValueError, match="positive"):
+            CudaGLTensor(0, shape=(1, 3), dtype=np.float32)
+        with pytest.raises(ValueError, match="positive"):
+            CudaGLTensor(-16, shape=(1, 3), dtype=np.float32)
+
+        t = CudaGLTensor(0x20000, shape=(2, 3), dtype=np.float32, device_id=0)
+        assert t.is_gpu and not t.is_cpu
+        with pytest.raises(ValueError, match="Unable to avoid copy"):
+            np.array(t, copy=False)
+        t.release()
+        with pytest.raises(RuntimeError, match="released"):
+            t.data_ptr()
+        with pytest.raises(RuntimeError, match="released"):
+            t.numpy()
 
 
 class TestCudaGLBufferIsSupported:
@@ -304,7 +320,6 @@ class TestCudaGLTexture:
                     assert interop.is_mapped
                     assert dt.shape == (3, 4, 3)
                     assert dt.dtype == np.float32
-                    assert dt.memory_format == "hwc"
                     assert dt.data_ptr() == 0xABCD0000
                     assert fake_lib.memcpy_calls[0] == ("from_array", 0xABCD0000, 48, 0xCAFE01, 48, 3, 3)
 
@@ -333,13 +348,13 @@ class TestCudaGLTexture:
                 # read_only copies from array on map, skips write-back on unmap
                 assert [c[0] for c in fake_lib.memcpy_calls] == ["from_array"]
 
-                src_dt = DeviceTensor.from_pointer(0x20000, shape=(2, 4, 4), dtype=np.uint8, device="cuda")
+                src_dt = CudaGLTensor(0x20000, shape=(2, 4, 4), dtype=np.uint8)
                 with pytest.raises(ValueError, match="access='read_only'"):
                     ro_tex.copy_from(src_dt)
 
             fake_lib.memcpy_calls.clear()
             with CudaGLTexture(gl_tex, access="write_discard") as wd_tex:
-                src_dt = DeviceTensor.from_pointer(0x20000, shape=(2, 4, 4), dtype=np.uint8, device="cuda")
+                src_dt = CudaGLTensor(0x20000, shape=(2, 4, 4), dtype=np.uint8)
                 wd_tex.copy_from(src_dt)
                 # write_discard skips from_array and copy_from copies directly to mapped_array
                 assert fake_lib.memcpy_calls == [("to_array", 0xCAFE01, 0x20000, 16, 16, 2, 3)]
@@ -369,9 +384,9 @@ class TestCudaGLTexture:
 
             fake_lib.memcpy_calls.clear()
             with CudaGLTexture(gl_tex, access="read_write") as tex_interop:
-                with tex_interop.mapped_tensor((4, 4, 3), np.float32, memory_format="nhwc") as view:
-                    assert view.memory_format == "nhwc"
-                    assert tex_interop.as_device_tensor((1, 4, 4, 3), np.float32).shape == (1, 4, 4, 3)
+                with tex_interop.mapped_tensor((4, 4, 3), np.float32) as view:
+                    assert view.shape == (4, 4, 3)
+                    assert tex_interop.as_tensor((1, 4, 4, 3), np.float32).shape == (1, 4, 4, 3)
 
                 fake_lib.memcpy_calls.clear()
                 tex_interop.copy_from(0x40000, nbytes=32)  # partial byte count uses staging + write-back on unmap

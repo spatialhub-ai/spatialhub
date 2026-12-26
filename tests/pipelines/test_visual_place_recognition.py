@@ -223,9 +223,9 @@ class TestMatchPair:
         mock_matcher = MagicMock()
         mock_matcher.input_names = ["image0", "image1"]
         mock_matcher.run.return_value = {
-            "mkpts0_f": DeviceTensor.from_numpy(np.array([[32.0, 32.0], [32.0, 5.0], [70.0, 32.0]], dtype=np.float32)),
-            "mkpts1_f": DeviceTensor.from_numpy(np.array([[16.0, 24.0], [16.0, 24.0], [16.0, 24.0]], dtype=np.float32)),
-            "mconf": DeviceTensor.from_numpy(np.array([0.9, 0.8, 0.7], dtype=np.float32)),
+            "mkpts0_f": DeviceTensor(np.array([[32.0, 32.0], [32.0, 5.0], [70.0, 32.0]], dtype=np.float32)),
+            "mkpts1_f": DeviceTensor(np.array([[16.0, 24.0], [16.0, 24.0], [16.0, 24.0]], dtype=np.float32)),
+            "mconf": DeviceTensor(np.array([0.9, 0.8, 0.7], dtype=np.float32)),
         }
 
         img_a = np.zeros((50, 100, 3), dtype=np.uint8)
@@ -257,9 +257,9 @@ class TestMatchPair:
         mock_matcher = MagicMock()
         mock_matcher.input_names = ["image0", "image1"]
         mock_matcher.run.return_value = {
-            "mkpts0_f": DeviceTensor.from_numpy(np.array([[100.0, 70.0], [124.0, 90.0]], dtype=np.float32)),
-            "mkpts1_f": DeviceTensor.from_numpy(np.array([[80.0, 50.0], [80.0, 50.0]], dtype=np.float32)),
-            "mconf": DeviceTensor.from_numpy(np.array([0.95, 0.5], dtype=np.float32)),
+            "mkpts0_f": DeviceTensor(np.array([[100.0, 70.0], [124.0, 90.0]], dtype=np.float32)),
+            "mkpts1_f": DeviceTensor(np.array([[80.0, 50.0], [80.0, 50.0]], dtype=np.float32)),
+            "mconf": DeviceTensor(np.array([0.95, 0.5], dtype=np.float32)),
         }
 
         img = np.zeros((40, 60, 3), dtype=np.uint8)
@@ -287,9 +287,9 @@ class TestMatchPair:
         def _fake_run(feed, **_kwargs):
             seen_pairs.append((feed["image0"].numpy().copy(), feed["image1"].numpy().copy()))
             return {
-                "mkpts0_f": DeviceTensor.from_numpy(np.empty((0, 2), dtype=np.float32)),
-                "mkpts1_f": DeviceTensor.from_numpy(np.empty((0, 2), dtype=np.float32)),
-                "mconf": DeviceTensor.from_numpy(np.empty((0,), dtype=np.float32)),
+                "mkpts0_f": DeviceTensor(np.empty((0, 2), dtype=np.float32)),
+                "mkpts1_f": DeviceTensor(np.empty((0, 2), dtype=np.float32)),
+                "mconf": DeviceTensor(np.empty((0,), dtype=np.float32)),
             }
 
         mock_matcher = MagicMock()
@@ -335,7 +335,7 @@ class TestEncodeAndFusion:
             arr = feed["image"].numpy()
             vec = arr.mean(axis=(2, 3))
             feats = np.concatenate([vec, vec, np.ones((len(arr), 2), dtype=np.float32)], axis=1).astype(np.float32)
-            return {"cls_token": DeviceTensor.from_ortvalue(ort.OrtValue.ortvalue_from_numpy(feats, "cuda", 0), device_id=0)}
+            return {"cls_token": DeviceTensor(ort.OrtValue.ortvalue_from_numpy(feats, "cuda", 0), device_id=0)}
 
         mock_descriptor.run.side_effect = _fake_desc
 

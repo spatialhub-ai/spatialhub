@@ -70,7 +70,7 @@ class TestL2Normalizer:
 
         batch_a = np.array([[3.0, 4.0, 0.0], [0.0, 3.0, 4.0]], dtype=np.float32)
         batch_b = np.array([[5.0, 0.0, 12.0]], dtype=np.float32)
-        with TensorPool(3, (3,), np.float32, device="cuda", memory_format="generic") as pool:
+        with TensorPool((3, 3), np.float32, device="cuda") as pool:
             bank = pool.acquire(3)
             assert bank is not None
             with L2Normalizer(providers="cuda") as norm:

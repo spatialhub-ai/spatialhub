@@ -14,10 +14,10 @@ from spatialhub.core import DeviceTensor, as_device_tensor, as_numpy
 class TestDeviceTensorHostAndValidation:
     """Tests host NumPy wrapping, metadata, validation, and NumPy protocol."""
 
-    def test_from_numpy_zero_copy_and_copy(self):
+    def test_numpy_wrapping_and_explicit_copy(self):
         arr = np.arange(12, dtype=np.float32).reshape(3, 4)
-        t_view = DeviceTensor.from_numpy(arr, copy=False, memory_format="hw")
-        t_copy = DeviceTensor.from_numpy(arr, copy=True)
+        t_view = DeviceTensor(arr)
+        t_copy = DeviceTensor(arr.copy())
 
         assert t_view.shape == (3, 4)
         assert t_view.dtype == np.float32
@@ -27,7 +27,6 @@ class TestDeviceTensorHostAndValidation:
         assert t_view.device == "cpu"
         assert t_view.is_cpu
         assert not t_view.is_gpu
-        assert t_view.memory_format == "hw"
         assert t_view.data_ptr() == arr.ctypes.data
         assert t_copy.data_ptr() != arr.ctypes.data
 
@@ -36,7 +35,7 @@ class TestDeviceTensorHostAndValidation:
 
     def test_view_and_unsqueeze_on_contiguous_host(self):
         arr = np.arange(6, dtype=np.float32).reshape(2, 3)
-        t = DeviceTensor.from_numpy(arr)
+        t = DeviceTensor(arr)
         batched = t.unsqueeze_batch()
         assert batched.shape == (1, 2, 3)
         assert batched.data_ptr() == t.data_ptr()
@@ -51,14 +50,15 @@ class TestDeviceTensorHostAndValidation:
 
     def test_non_contiguous_host_view_raises(self):
         arr = np.arange(12, dtype=np.float32).reshape(3, 4).T
-        t = DeviceTensor.from_numpy(arr)
-        assert not t.is_contiguous_view
+        t = DeviceTensor(arr)
         with pytest.raises(ValueError, match="C-contiguous"):
             t.view((2, 6))
 
-    def test_negative_shape_raises(self):
+    def test_invalid_init_and_negative_view_raises(self):
+        with pytest.raises(TypeError, match="Expected np.ndarray or ort.OrtValue"):
+            DeviceTensor([1, 2, 3])  # type: ignore[arg-type]
         with pytest.raises(ValueError, match="non-negative"):
-            DeviceTensor(shape=(-1, 4), dtype=np.float32, device="cpu")
+            DeviceTensor(np.zeros((4,), dtype=np.float32)).view((-1, 4))
 
     def test_as_device_tensor(self):
         arr = np.ones((2, 2), dtype=np.float32)
@@ -78,7 +78,7 @@ class TestDeviceTensorHostAndValidation:
         assert as_numpy(None) is None
         assert as_numpy(arr) is arr
 
-        dt = DeviceTensor.from_numpy(arr)
+        dt = DeviceTensor(arr)
         np.testing.assert_array_equal(as_numpy(dt), arr)
 
         ov = ort.OrtValue.ortvalue_from_numpy(arr, "cpu", 0)
@@ -104,45 +104,16 @@ class TestDeviceTensorHostAndValidation:
             np.bool_,
         ],
     )
-    def test_from_ortvalue_all_supported_dtypes(self, dtype):
+    def test_ortvalue_all_supported_dtypes(self, dtype):
         arr = np.zeros((2, 2), dtype=dtype)
         ov = ort.OrtValue.ortvalue_from_numpy(arr, "cpu", 0)
-        dt = DeviceTensor.from_ortvalue(ov)
+        dt = DeviceTensor(ov)
         assert dt.dtype == np.dtype(dtype)
         assert dt.shape == (2, 2)
 
-    def test_memory_format_rank_transitions(self):
-        t_chw = DeviceTensor.from_numpy(np.zeros((3, 4, 4), dtype=np.float32), memory_format="chw")
-        t_nchw = t_chw.unsqueeze_batch()
-        assert t_nchw.shape == (1, 3, 4, 4)
-        assert t_nchw.memory_format == "nchw"
-        assert t_nchw[0].memory_format == "chw"
-        assert t_nchw[0:1].memory_format == "nchw"
-        assert t_nchw[0, 0].memory_format == "generic"
-
-        t_hwc = DeviceTensor.from_numpy(np.zeros((4, 4, 3), dtype=np.float32), memory_format="hwc")
-        t_nhwc = t_hwc.unsqueeze_batch()
-        assert t_nhwc.memory_format == "nhwc"
-        assert t_nhwc[0].memory_format == "hwc"
-
-        # Verify GPU OrtValue view path updates memory_format identically
-        raw = np.zeros((2, 3, 4, 4), dtype=np.float32)
-        mock_ov = MagicMock(spec=ort.OrtValue)
-        mock_ov.is_tensor.return_value = True
-        mock_ov.data_type.return_value = "tensor(float)"
-        mock_ov.device_name.return_value = "cuda"
-        mock_ov.shape.return_value = [2, 3, 4, 4]
-        mock_ov.data_ptr.return_value = raw.ctypes.data
-        mock_ov.numpy.return_value = raw
-
-        gpu_nchw = DeviceTensor.from_ortvalue(mock_ov, memory_format="nchw")
-        assert gpu_nchw[0].memory_format == "chw"
-        assert gpu_nchw[0:1].memory_format == "nchw"
-        assert gpu_nchw[0].unsqueeze_batch().memory_format == "nchw"
-
     def test_numpy2_array_copy_false_enforcement(self):
         arr = np.ones((2, 2), dtype=np.float32)
-        t_cpu = DeviceTensor.from_numpy(arr)
+        t_cpu = DeviceTensor(arr)
 
         # Same dtype + copy=False succeeds zero-copy
         same = np.array(t_cpu, dtype=np.float32, copy=False)
@@ -161,7 +132,7 @@ class TestDeviceTensorHostAndValidation:
         mock_ov.data_ptr.return_value = 0x100000
         mock_ov.numpy.return_value = arr
 
-        t_gpu = DeviceTensor.from_ortvalue(mock_ov)
+        t_gpu = DeviceTensor(mock_ov)
         with pytest.raises(ValueError, match="Unable to avoid copy"):
             np.array(t_gpu, copy=False)
         np.testing.assert_array_equal(np.asarray(t_gpu), arr)
@@ -180,7 +151,7 @@ class TestDeviceTensorOrtValueAndGPUSemantics:
         mock_ov.data_ptr.return_value = 0x100000
         mock_ov.numpy.side_effect = lambda: np.full((2, 3), state["val"], dtype=np.float32)
 
-        t = DeviceTensor.from_ortvalue(mock_ov)
+        t = DeviceTensor(mock_ov)
         assert t.is_gpu
         assert t.ort_value is mock_ov
 
@@ -197,13 +168,11 @@ class TestDeviceTensorOrtValueAndGPUSemantics:
         sliced = t[1]
         assert sliced.device == "cuda"
         assert sliced.shape == (3,)
-        assert sliced.byte_offset == 3 * 4
         assert sliced.data_ptr() == 0x100000 + 3 * 4
         assert sliced.ort_value is None
 
     def test_gpu_ortvalue_slicing_and_bool_guard(self):
         raw = np.arange(24, dtype=np.float32).reshape(4, 2, 3)
-        ov = ort.OrtValue.ortvalue_from_numpy(raw, "cpu", 0)
 
         # Simulate GPU OrtValue backed by real linear buffer semantics via mock wrapper
         mock_ov = MagicMock(spec=ort.OrtValue)
@@ -214,7 +183,7 @@ class TestDeviceTensorOrtValueAndGPUSemantics:
         mock_ov.data_ptr.return_value = raw.ctypes.data
         mock_ov.numpy.return_value = raw
 
-        t = DeviceTensor.from_ortvalue(mock_ov)
+        t = DeviceTensor(mock_ov)
 
         s_int = t[-1]
         assert s_int.shape == (2, 3)
@@ -250,7 +219,7 @@ class TestDeviceTensorOrtValueAndGPUSemantics:
         mock_ov.data_ptr.return_value = scalar.ctypes.data
         mock_ov.numpy.return_value = scalar
 
-        t = DeviceTensor.from_ortvalue(mock_ov)
+        t = DeviceTensor(mock_ov)
         assert t.ndim == 0
         assert t.size == 1
 
@@ -261,42 +230,69 @@ class TestDeviceTensorOrtValueAndGPUSemantics:
         with pytest.raises(IndexError):
             _ = t[0]
 
-
-class TestDeviceTensorPointerAndLifetime:
-    """Tests raw pointer validation, byte offsets, host_downloader, and release()."""
-
-    def test_from_pointer_validation(self):
-        with pytest.raises(TypeError, match="integer"):
-            DeviceTensor.from_pointer(True, shape=(1, 3), dtype=np.float32)
-        with pytest.raises(ValueError, match="positive"):
-            DeviceTensor.from_pointer(0, shape=(1, 3), dtype=np.float32)
-        with pytest.raises(ValueError, match="positive"):
-            DeviceTensor.from_pointer(-16, shape=(1, 3), dtype=np.float32)
-
-    def test_pointer_slice_uses_adjusted_data_ptr_in_downloader(self):
-        backing = np.arange(12, dtype=np.float32).reshape(3, 4)
-
-        def download(tensor: DeviceTensor) -> np.ndarray:
-            arr = (np.ctypeslib.as_array(
-                (np.ctypeslib.ctypes.c_float * tensor.size).from_address(tensor.data_ptr())
-            )).reshape(tensor.shape)
-            return arr.copy()
-
-        t = DeviceTensor.from_pointer(
-            backing.ctypes.data,
-            shape=(3, 4),
-            dtype=np.float32,
-            device="cuda",
-            owner=backing,
-            host_downloader=download,
-        )
-        sliced = t[1]
-        assert sliced.byte_offset == 4 * 4
-        np.testing.assert_array_equal(sliced.numpy(), backing[1])
-
         t.release()
-        assert t.byte_offset == 0
+        assert t._byte_offset == 0
+        with pytest.raises(RuntimeError, match="Cannot create view"):
+            t.view((1,))
         with pytest.raises(RuntimeError, match="No linear memory pointer"):
             t.data_ptr()
-        with pytest.raises(RuntimeError, match="Cannot materialize"):
+        with pytest.raises(RuntimeError, match="Cannot materialize released DeviceTensor"):
             t.numpy()
+
+    def test_chained_views_parent_pinning_empty_slice_and_vendor_devices(self):
+        raw = np.arange(24, dtype=np.float32).reshape(4, 2, 3)
+        mock_ov = MagicMock(spec=ort.OrtValue)
+        mock_ov.is_tensor.return_value = True
+        mock_ov.data_type.return_value = "tensor(float)"
+        mock_ov.device_name.return_value = "dml"
+        mock_ov.shape.return_value = [4, 2, 3]
+        mock_ov.data_ptr.return_value = raw.ctypes.data
+        mock_ov.numpy.return_value = raw
+
+        root = DeviceTensor(mock_ov, device_id=1)
+        assert root.device == "dml"
+        assert root.device_id == 1
+        assert root.is_gpu and not root.is_cpu
+        assert root.ort_value is mock_ov
+
+        # Chained slices keep O(1) root reference and accumulate byte offsets
+        mid = root[1:3]
+        assert mid.ort_value is None
+        leaf = mid[1]
+        assert leaf._parent is root
+        assert leaf.shape == (2, 3)
+        assert leaf.data_ptr() == raw.ctypes.data + 2 * 6 * 4
+        np.testing.assert_array_equal(leaf.numpy(), raw[2])
+
+        # Array fancy index, multi-axis slice, and scalar coordinate fallback cleanly to CPU
+        fancy = root[np.array([0, 3])]
+        assert fancy.is_cpu
+        np.testing.assert_array_equal(fancy.numpy(), raw[[0, 3]])
+
+        sub_box = root[:, :1, 1:]
+        assert sub_box.is_cpu
+        np.testing.assert_array_equal(sub_box.numpy(), raw[:, :1, 1:])
+
+        elem = root[1, 0, 2]
+        assert elem.is_cpu and elem.shape == ()
+        assert float(elem.numpy()) == float(raw[1, 0, 2])
+
+        # Empty leading slice and out-of-bounds integer indexing
+        empty = root[2:2]
+        assert empty.shape == (0, 2, 3) and empty.nbytes == 0
+        with pytest.raises(IndexError, match="out of bounds"):
+            _ = root[4]
+        with pytest.raises(IndexError, match="out of bounds"):
+            _ = root[-5]
+
+    def test_ortvalue_error_guards(self):
+        sparse_ov = MagicMock(spec=ort.OrtValue)
+        sparse_ov.is_tensor.return_value = False
+        with pytest.raises(TypeError, match="dense tensor"):
+            DeviceTensor(sparse_ov)
+
+        bad_dtype_ov = MagicMock(spec=ort.OrtValue)
+        bad_dtype_ov.is_tensor.return_value = True
+        bad_dtype_ov.data_type.return_value = "tensor(bfloat16)"
+        with pytest.raises(TypeError, match="Unsupported OrtValue"):
+            DeviceTensor(bad_dtype_ov)

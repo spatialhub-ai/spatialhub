@@ -2,11 +2,23 @@
 
 from __future__ import annotations
 
+from unittest.mock import MagicMock
+
 import numpy as np
 import onnxruntime as ort
 import pytest
 
 from spatialhub.core.tensor import DeviceTensor
+
+
+def _mock_cuda_dt(shape: tuple[int, ...], ptr: int = 0x1000) -> DeviceTensor:
+    ov = MagicMock(spec=ort.OrtValue)
+    ov.is_tensor.return_value = True
+    ov.data_type.return_value = "tensor(float)"
+    ov.device_name.return_value = "cuda"
+    ov.shape.return_value = list(shape)
+    ov.data_ptr.return_value = ptr
+    return DeviceTensor(ov)
 
 from spatialhub.structures import (
     BoundingBox3D,
@@ -620,7 +632,7 @@ class TestStructuresDeviceTensor:
     """Tests polymorphic DeviceTensor validation, slicing, and .cpu() conversion across structures."""
 
     def test_batched_array_device_tensor_promotion_slicing_and_cpu(self) -> None:
-        mat_dt = DeviceTensor.from_pointer(0x1000, shape=(4, 4), dtype=np.float32, device="cuda")
+        mat_dt = _mock_cuda_dt((4, 4), ptr=0x1000)
         tf = RigidTransform3D(matrix=mat_dt)
         assert isinstance(tf.matrix, DeviceTensor)
         assert tf.matrix.shape == (1, 4, 4)
@@ -628,7 +640,7 @@ class TestStructuresDeviceTensor:
         assert len(tf) == 1
 
         batch_arr = np.broadcast_to(np.eye(4, dtype=np.float32), (3, 4, 4)).copy()
-        batch_dt = DeviceTensor.from_ortvalue(ort.OrtValue.ortvalue_from_numpy(batch_arr, "cpu", 0))
+        batch_dt = DeviceTensor(ort.OrtValue.ortvalue_from_numpy(batch_arr, "cpu", 0))
         batch_tf = RigidTransform3D(matrix=batch_dt)
         single = batch_tf[1]
         assert isinstance(single.matrix, DeviceTensor)
@@ -644,16 +656,16 @@ class TestStructuresDeviceTensor:
         conf_arr = np.full((2, 8, 8), 0.5, dtype=np.float32)
         k_arr = np.broadcast_to(np.eye(3, dtype=np.float32), (2, 3, 3)).copy()
 
-        depth_dt = DeviceTensor.from_pointer(0x2000, shape=(8, 8), dtype=np.float32, device="cuda")
+        depth_dt = _mock_cuda_dt((8, 8), ptr=0x2000)
         dm_unbatched = DepthMap(depth=depth_dt)
         assert isinstance(dm_unbatched.depth, DeviceTensor)
         assert dm_unbatched.depth.shape == (1, 8, 8)
         assert dm_unbatched.depth.is_gpu
 
         dm = DepthMap(
-            depth=DeviceTensor.from_ortvalue(ort.OrtValue.ortvalue_from_numpy(depth_arr, "cpu", 0)),
-            confidence=DeviceTensor.from_ortvalue(ort.OrtValue.ortvalue_from_numpy(conf_arr, "cpu", 0)),
-            intrinsics=DeviceTensor.from_ortvalue(ort.OrtValue.ortvalue_from_numpy(k_arr, "cpu", 0)),
+            depth=DeviceTensor(ort.OrtValue.ortvalue_from_numpy(depth_arr, "cpu", 0)),
+            confidence=DeviceTensor(ort.OrtValue.ortvalue_from_numpy(conf_arr, "cpu", 0)),
+            intrinsics=DeviceTensor(ort.OrtValue.ortvalue_from_numpy(k_arr, "cpu", 0)),
         )
         sliced = dm[1]
         assert isinstance(sliced.depth, DeviceTensor)
@@ -667,7 +679,7 @@ class TestStructuresDeviceTensor:
         assert dm_cpu.intrinsics is not None and isinstance(dm_cpu.intrinsics.matrix, np.ndarray)
 
     def test_feature_embedding_and_instance_segmentation_device_tensor(self) -> None:
-        feat_dt = DeviceTensor.from_pointer(0x3000, shape=(4, 16), dtype=np.float32, device="cuda")
+        feat_dt = _mock_cuda_dt((4, 16), ptr=0x3000)
         emb = FeatureEmbedding(features=feat_dt, embedding_type="global")
         assert emb[2].features.shape == (1, 16)
         assert emb[1:3].features.shape == (2, 16)
@@ -678,10 +690,10 @@ class TestStructuresDeviceTensor:
         ids = np.array([10, 20, 30], dtype=np.int64)
 
         seg = InstanceSegmentation(
-            masks=DeviceTensor.from_ortvalue(ort.OrtValue.ortvalue_from_numpy(masks, "cpu", 0)),
-            boxes=DeviceTensor.from_ortvalue(ort.OrtValue.ortvalue_from_numpy(boxes, "cpu", 0)),
-            scores=DeviceTensor.from_ortvalue(ort.OrtValue.ortvalue_from_numpy(scores, "cpu", 0)),
-            ids=DeviceTensor.from_ortvalue(ort.OrtValue.ortvalue_from_numpy(ids, "cpu", 0)),
+            masks=DeviceTensor(ort.OrtValue.ortvalue_from_numpy(masks, "cpu", 0)),
+            boxes=DeviceTensor(ort.OrtValue.ortvalue_from_numpy(boxes, "cpu", 0)),
+            scores=DeviceTensor(ort.OrtValue.ortvalue_from_numpy(scores, "cpu", 0)),
+            ids=DeviceTensor(ort.OrtValue.ortvalue_from_numpy(ids, "cpu", 0)),
             names=["a", "b", "c"],
         )
         seg_one = seg[1]
@@ -702,7 +714,7 @@ class TestStructuresDeviceTensor:
             pytest.skip("CUDAExecutionProvider not available")
 
         depth_arr = np.arange(2 * 8 * 8, dtype=np.float32).reshape(2, 8, 8)
-        depth_cuda = DeviceTensor.from_ortvalue(
+        depth_cuda = DeviceTensor(
             ort.OrtValue.ortvalue_from_numpy(depth_arr, "cuda", 0), device_id=0
         )
         dm = DepthMap(depth=depth_cuda)
@@ -715,7 +727,7 @@ class TestStructuresDeviceTensor:
 
     def test_remaining_structures_accept_device_tensor(self) -> None:
         def _dt(arr: np.ndarray) -> DeviceTensor:
-            return DeviceTensor.from_ortvalue(ort.OrtValue.ortvalue_from_numpy(arr, "cpu", 0))
+            return DeviceTensor(ort.OrtValue.ortvalue_from_numpy(arr, "cpu", 0))
 
         k_mat = np.eye(3, dtype=np.float32)
         cam_k = CameraIntrinsics(matrix=_dt(k_mat))

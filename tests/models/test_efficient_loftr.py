@@ -165,7 +165,7 @@ class TestEfficientLoFTRPreprocess:
 
     def test_preprocess_device_tensor_input(self, adapter_instance: EfficientLoFTRAdapter, sample_rgb_image: np.ndarray):
         """Test preprocessing a DeviceTensor RGB image input."""
-        dt = DeviceTensor.from_numpy(sample_rgb_image, memory_format="hwc")
+        dt = DeviceTensor(sample_rgb_image)
         tensor_dt, scale_dt = adapter_instance._preprocess(dt, max_dim=1024)
         tensor_np, scale_np = adapter_instance._preprocess(sample_rgb_image, max_dim=1024)
 
@@ -193,9 +193,9 @@ class TestEfficientLoFTRMatching:
         mconf = np.array([0.95, 0.88], dtype=np.float32)
 
         mocked_adapter.runner.run.return_value = {
-            "mkpts0_f": DeviceTensor.from_numpy(mkpts0_raw),
-            "mkpts1_f": DeviceTensor.from_numpy(mkpts1_raw),
-            "mconf": DeviceTensor.from_numpy(mconf),
+            "mkpts0_f": DeviceTensor(mkpts0_raw),
+            "mkpts1_f": DeviceTensor(mkpts1_raw),
+            "mconf": DeviceTensor(mconf),
         }
 
         result = mocked_adapter.match(img_a, img_b, max_dim=1024)
@@ -208,7 +208,6 @@ class TestEfficientLoFTRMatching:
         feed_passed = mocked_adapter.runner.run.call_args.args[0]
         assert isinstance(feed_passed["image0"], DeviceTensor)
         assert isinstance(feed_passed["image1"], DeviceTensor)
-        assert feed_passed["image0"].memory_format == "nchw"
         assert mocked_adapter.runner.run.call_args.kwargs["output_device"] == "cpu"
 
     def test_match_mocked_zero_matches(self, mocked_adapter: EfficientLoFTRAdapter):
@@ -217,9 +216,9 @@ class TestEfficientLoFTRMatching:
         img_b = np.zeros((480, 640, 3), dtype=np.uint8)
 
         mocked_adapter.runner.run.return_value = {
-            "mkpts0_f": DeviceTensor.from_numpy(np.empty((0, 2), dtype=np.float32)),
-            "mkpts1_f": DeviceTensor.from_numpy(np.empty((0, 2), dtype=np.float32)),
-            "mconf": DeviceTensor.from_numpy(np.empty((0,), dtype=np.float32)),
+            "mkpts0_f": DeviceTensor(np.empty((0, 2), dtype=np.float32)),
+            "mkpts1_f": DeviceTensor(np.empty((0, 2), dtype=np.float32)),
+            "mconf": DeviceTensor(np.empty((0,), dtype=np.float32)),
         }
 
         result = mocked_adapter.match(img_a, img_b, max_dim=1024)
@@ -242,9 +241,9 @@ class TestEfficientLoFTRMatching:
         mconf = np.array([0.9, 0.85], dtype=np.float32)
 
         mocked_adapter.runner.run.return_value = {
-            "mkpts0_f": DeviceTensor.from_numpy(mkpts0_raw),
-            "mkpts1_f": DeviceTensor.from_numpy(mkpts1_raw),
-            "mconf": DeviceTensor.from_numpy(mconf),
+            "mkpts0_f": DeviceTensor(mkpts0_raw),
+            "mkpts1_f": DeviceTensor(mkpts1_raw),
+            "mconf": DeviceTensor(mconf),
         }
 
         result = mocked_adapter.match(img_a, img_b, max_dim=1024)
@@ -276,9 +275,9 @@ class TestEfficientLoFTRIntegration:
                 (np.zeros((1, 1, 32, 32), dtype=np.float32), np.array([1.0, 1.0])),
             ])
             adapter.runner.run.return_value = {
-                "mkpts0_f": DeviceTensor.from_numpy(np.array([[5.0, 5.0]], dtype=np.float32)),
-                "mkpts1_f": DeviceTensor.from_numpy(np.array([[6.0, 6.0]], dtype=np.float32)),
-                "mconf": DeviceTensor.from_numpy(np.array([0.99], dtype=np.float32)),
+                "mkpts0_f": DeviceTensor(np.array([[5.0, 5.0]], dtype=np.float32)),
+                "mkpts1_f": DeviceTensor(np.array([[6.0, 6.0]], dtype=np.float32)),
+                "mconf": DeviceTensor(np.array([0.99], dtype=np.float32)),
             }
 
             arr_a = np.zeros((32, 32, 3), dtype=np.uint8)

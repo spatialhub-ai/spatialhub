@@ -9,6 +9,7 @@ import numpy as np
 import onnxruntime as ort
 import pytest
 
+from spatialhub.core.cuda_gl import CudaGLTensor
 from spatialhub.core.runtime import (
     GraphOp,
     IOBindingRunner,
@@ -576,14 +577,14 @@ class TestIOBindingMockSession:
         mock_sess = _create_mock_session(["in_a"], ["out_a"], lambda outs, feed: [np.zeros((1, 3), dtype=np.float32)])
         wrapped = IOBindingRunner(mock_sess)
 
-        cpu_dt = DeviceTensor.from_numpy(np.array([[1.0, 2.0, 3.0]], dtype=np.float32))
+        cpu_dt = DeviceTensor(np.array([[1.0, 2.0, 3.0]], dtype=np.float32))
         wrapped.bind_input("in_a", cpu_dt)
         assert wrapped.io_binding.bind_cpu_input.call_count == 1
         assert "in_a" in wrapped._pinned_inputs
         assert wrapped._pinned_inputs["in_a"][0] is cpu_dt
 
         # overwriting the same node replaces rather than accumulating _pinned_inputs
-        cpu_dt2 = DeviceTensor.from_numpy(np.array([[9.0, 8.0, 7.0]], dtype=np.float32))
+        cpu_dt2 = DeviceTensor(np.array([[9.0, 8.0, 7.0]], dtype=np.float32))
         wrapped.bind_input("in_a", cpu_dt2)
         assert len(wrapped._pinned_inputs) == 1
         assert wrapped._pinned_inputs["in_a"][0] is cpu_dt2
@@ -593,12 +594,18 @@ class TestIOBindingMockSession:
         assert wrapped._last_input_sigs is None
 
         ov = ort.OrtValue.ortvalue_from_numpy(np.array([[4.0, 5.0, 6.0]], dtype=np.float32), "cpu", 0)
-        ov_dt = DeviceTensor.from_ortvalue(ov)
+        ov_dt = DeviceTensor(ov)
         wrapped.bind_input("in_a", ov_dt)
         wrapped.io_binding.bind_ortvalue_input.assert_called_once_with("in_a", ov)
         assert wrapped._pinned_inputs["in_a"] is ov_dt
 
-        cuda_ptr_dt = DeviceTensor.from_pointer(0x2000, shape=(2, 3), dtype=np.float32, device="cuda", device_id=1)
+        mock_cuda_ov = MagicMock(spec=ort.OrtValue)
+        mock_cuda_ov.is_tensor.return_value = True
+        mock_cuda_ov.data_type.return_value = "tensor(float)"
+        mock_cuda_ov.device_name.return_value = "cuda"
+        mock_cuda_ov.shape.return_value = [2, 3]
+        mock_cuda_ov.data_ptr.return_value = 0x2000
+        cuda_ptr_dt = DeviceTensor(mock_cuda_ov, device_id=1)
         cuda_slice = cuda_ptr_dt[1:2]
         wrapped.bind_input("in_a", cuda_slice)
         wrapped.io_binding.bind_input.assert_called_once_with(
@@ -617,7 +624,7 @@ class TestIOBindingMockSession:
         mock_sess = _create_mock_session(["in_a"], ["out_a"], lambda outs, feed: [np.zeros(1, dtype=np.float32)])
         wrapped = IOBindingRunner(mock_sess)
 
-        cuda_ptr_out = DeviceTensor.from_pointer(0x4000, shape=(1, 4), dtype=np.float32, device="cuda", device_id=1)
+        cuda_ptr_out = CudaGLTensor(0x4000, shape=(1, 4), dtype=np.float32, device_id=1)
         wrapped.bind_output("out_a", buffer=cuda_ptr_out)
         wrapped.io_binding.bind_output.assert_called_once_with(
             name="out_a",
@@ -632,7 +639,7 @@ class TestIOBindingMockSession:
         assert wrapped._outputs_user_bound is True
 
         ov_out = ort.OrtValue.ortvalue_from_numpy(np.zeros((1, 4), dtype=np.float32), "cpu", 0)
-        ov_out_dt = DeviceTensor.from_ortvalue(ov_out)
+        ov_out_dt = DeviceTensor(ov_out)
         wrapped.clear_binding()
         assert wrapped._outputs_user_bound is False
         wrapped.bind_output("out_a", buffer=ov_out_dt)
@@ -641,7 +648,7 @@ class TestIOBindingMockSession:
         assert wrapped._pinned_outputs["out_a"] is ov_out_dt
 
         # overwriting pre-bound output clears stale _pinned_outputs on failure cleanly
-        cpu_dt = DeviceTensor.from_numpy(np.zeros((1, 4), dtype=np.float32))
+        cpu_dt = DeviceTensor(np.zeros((1, 4), dtype=np.float32))
         wrapped.clear_binding()
         with pytest.raises(TypeError, match="Unsupported DeviceTensor backing"):
             wrapped.bind_output("out_a", buffer=cpu_dt)
@@ -705,7 +712,7 @@ class TestIOBindingMockSession:
         mock_sess = _create_mock_session(["in_a"], ["out_a"], mock_run)
         wrapped = IOBindingRunner(mock_sess)
 
-        inp = DeviceTensor.from_numpy(np.array([2.0, 5.0], dtype=np.float32))
+        inp = DeviceTensor(np.array([2.0, 5.0], dtype=np.float32))
         out = wrapped.run({"in_a": inp})
 
         assert isinstance(out["out_a"], DeviceTensor)
@@ -720,7 +727,7 @@ class TestIOBindingMockSession:
         mock_sess = _create_mock_session(["in_a"], ["out_a"], lambda outs, feed: [feed["in_a"] + 1.0])
         wrapped = IOBindingRunner(mock_sess)
 
-        prebound_out = DeviceTensor.from_pointer(0x8000, shape=(1, 2), dtype=np.float32, device="cuda", device_id=1)
+        prebound_out = CudaGLTensor(0x8000, shape=(1, 2), dtype=np.float32, device_id=1)
         wrapped.bind_output("out_a", buffer=prebound_out)
         assert wrapped.io_binding.bind_output.call_count == 1
 
@@ -921,14 +928,14 @@ class TestIOBindingRealSession:
         a_host[1] = 0.25
         b_host[1] = 0.5
 
-        dt_a_full = DeviceTensor.from_ortvalue(ort.OrtValue.ortvalue_from_numpy(a_host, "cuda", 0), device_id=0)
-        dt_b_full = DeviceTensor.from_ortvalue(ort.OrtValue.ortvalue_from_numpy(b_host, "cuda", 0), device_id=0)
+        dt_a_full = DeviceTensor(ort.OrtValue.ortvalue_from_numpy(a_host, "cuda", 0), device_id=0)
+        dt_b_full = DeviceTensor(ort.OrtValue.ortvalue_from_numpy(b_host, "cuda", 0), device_id=0)
 
-        # sliced CUDA DeviceTensor drops ort_value and binds via data_ptr() + byte_offset
+        # sliced CUDA DeviceTensor drops ort_value and binds via data_ptr() + internal byte offset
         dt_a = dt_a_full[1:2]
         dt_b = dt_b_full[1:2]
         assert dt_a.ort_value is None
-        assert dt_a.byte_offset > 0
+        assert dt_a.data_ptr() > dt_a_full.data_ptr()
 
         feed = {"input_render_A": dt_a, "input_real_B": dt_b}
         out1 = wrapped.run(feed, sync=True)
@@ -1054,6 +1061,6 @@ def test_graph_builder_and_export_onnx(tmp_path: Path):
     with GraphOp(model_bytes, providers="cpu") as op:
         assert op.export_onnx(out_path) == out_path
         assert out_path.read_bytes() == op.model_bytes
-        inp = DeviceTensor.from_numpy(np.array([[1.0, 2.0, 3.0]], dtype=np.float32))
+        inp = DeviceTensor(np.array([[1.0, 2.0, 3.0]], dtype=np.float32))
         out = op._runner.run({"x": inp}, sync=True)["out"].numpy()
         np.testing.assert_allclose(out, [[4.0, 6.0, 8.0]])

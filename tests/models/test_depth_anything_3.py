@@ -185,7 +185,7 @@ class TestDepthAnything3Inference:
         user_k = np.array([[500.0, 0.0, 320.0], [0.0, 500.0, 240.0], [0.0, 0.0, 1.0]], dtype=np.float32)
 
         # Call with unwrapped single 3D image array and user intrinsics
-        result = adapter.estimate_depth(images=DeviceTensor.from_numpy(dummy_img, memory_format="hwc"), intrinsics=user_k)
+        result = adapter.estimate_depth(images=DeviceTensor(dummy_img), intrinsics=user_k)
 
         assert isinstance(result, DepthMap)
         assert result.depth.shape == (1, 480, 640)

@@ -127,8 +127,8 @@ class EfficientLoFTRAdapter:
 
         outputs = self.runner.run(
             {
-                self.runner.input_names[0]: DeviceTensor.from_numpy(tensor_a, memory_format="nchw"),
-                self.runner.input_names[1]: DeviceTensor.from_numpy(tensor_b, memory_format="nchw"),
+                self.runner.input_names[0]: DeviceTensor(tensor_a),
+                self.runner.input_names[1]: DeviceTensor(tensor_b),
             },
             output_device="cpu",
         )

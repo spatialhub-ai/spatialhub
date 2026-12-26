@@ -132,10 +132,10 @@ class ImagePreprocessor(GraphOp):
             sync: Whether to synchronize device execution before returning.
 
         Returns:
-            Preprocessed `(N, C, H_out, W_out)` `DeviceTensor` in `"nchw"` memory format.
+            Preprocessed `(N, C, H_out, W_out)` NCHW `DeviceTensor`.
         """
         # Promote single-frame (H, W, C) inputs to (1, H, W, C) without copying backing data
-        dt = as_device_tensor(image, memory_format="hwc")
+        dt = as_device_tensor(image)
         if dt.ndim == 3:
             dt = dt.unsqueeze_batch()
         elif dt.ndim != 4:
@@ -145,8 +145,7 @@ class ImagePreprocessor(GraphOp):
         if dt.dtype != self._input_dtype:
             raise TypeError(f"Expected dtype {self._input_dtype}, got {dt.dtype}")
 
-        out = self._runner.run({"image_nhwc": dt}, sync=sync)["image_nchw"]
-        return out.view(out.shape, memory_format="nchw")
+        return self._runner.run({"image_nhwc": dt}, sync=sync)["image_nchw"]
 
 
 __all__ = [

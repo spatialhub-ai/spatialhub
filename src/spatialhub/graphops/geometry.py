@@ -103,11 +103,11 @@ class DepthUnprojector(GraphOp):
         if dt.ndim == 2:
             if dt.shape != (self._height, self._width):
                 raise ValueError(f"Expected depth shape {(self._height, self._width)}, got {dt.shape}")
-            dt = dt.view((1, 1, self._height, self._width), memory_format="nchw")
+            dt = dt.view((1, 1, self._height, self._width))
         elif dt.ndim == 3:
             if dt.shape[1:] != (self._height, self._width):
                 raise ValueError(f"Expected depth shape (N, {self._height}, {self._width}), got {dt.shape}")
-            dt = dt.view((dt.shape[0], 1, self._height, self._width), memory_format="nchw")
+            dt = dt.view((dt.shape[0], 1, self._height, self._width))
         elif dt.ndim == 4:
             if dt.shape[1:] != (1, self._height, self._width):
                 raise ValueError(f"Expected depth shape (N, 1, {self._height}, {self._width}), got {dt.shape}")

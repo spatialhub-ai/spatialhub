@@ -237,11 +237,11 @@ class MonocularPointCloudStream:
         input_names = {m.name for m in inputs_meta}
         self._static_feeds: dict[str, DeviceTensor] = {}
         if "extrinsics_in" in input_names:
-            self._static_feeds["extrinsics_in"] = DeviceTensor.from_numpy(
+            self._static_feeds["extrinsics_in"] = DeviceTensor(
                 np.eye(4, dtype=self.model_dtype).reshape(1, 1, 4, 4),
             )
         if "intrinsics_in" in input_names:
-            self._static_feeds["intrinsics_in"] = DeviceTensor.from_numpy(
+            self._static_feeds["intrinsics_in"] = DeviceTensor(
                 self.intrinsics_depth.astype(self.model_dtype).reshape(1, 1, 3, 3),
             )
 

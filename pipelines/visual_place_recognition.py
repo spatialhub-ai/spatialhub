@@ -240,12 +240,10 @@ def encode_database(
     # Pre-allocate a GPU tensor pool for the entire database embedding bank, rounded up to the nearest multiple of `step` if using a static batch size
     capacity = ((total_frames + step - 1) // step) * step if static_batch is not None else total_frames
     with TensorPool(
-        max_batch=capacity,
-        sample_shape=(embed_dim,),
+        (capacity, embed_dim),
         dtype=np.float32,
         device=descriptor_model.device,
         device_id=descriptor_model.device_id,
-        memory_format="generic",
     ) as bank_pool:
 
         # Acquire a contiguous slice of the tensor pool for the database embedding bank and ensure it is valid

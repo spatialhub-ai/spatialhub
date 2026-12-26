@@ -168,7 +168,7 @@ class RoiBatcher(GraphOp):
             Cropped `(K, C, out_h, out_w)` `DeviceTensor` on device, or `None` when `K == 0`.
         """
         # Validate NCHW input image, (K, 4) boxes, and optional (K, 1, Hm, Wm) masks
-        img_dt = as_device_tensor(image_nchw, memory_format="nchw")
+        img_dt = as_device_tensor(image_nchw)
         if img_dt.ndim != 4 or img_dt.shape[1] != self._channels:
             raise ValueError(f"Expected (N, {self._channels}, H, W) image tensor, got shape {img_dt.shape}")
         if img_dt.dtype != self._dtype:
@@ -185,7 +185,7 @@ class RoiBatcher(GraphOp):
             if mask_dt.ndim == 3:
                 if mask_dt.shape[0] != num_rois:
                     raise ValueError(f"Expected {num_rois} masks matching boxes, got shape {mask_dt.shape}")
-                mask_dt = mask_dt.view((num_rois, 1, mask_dt.shape[1], mask_dt.shape[2]), memory_format="nchw")
+                mask_dt = mask_dt.view((num_rois, 1, mask_dt.shape[1], mask_dt.shape[2]))
             elif mask_dt.ndim == 4:
                 if mask_dt.shape[0] != num_rois or mask_dt.shape[1] != 1:
                     raise ValueError(f"Expected masks of shape ({num_rois}, 1, H, W), got {mask_dt.shape}")
@@ -198,7 +198,7 @@ class RoiBatcher(GraphOp):
 
         if boxes_dt.dtype != self._dtype:
             if boxes_dt.is_cpu:
-                boxes_dt = DeviceTensor.from_numpy(boxes_dt.numpy().astype(self._dtype, copy=False))
+                boxes_dt = DeviceTensor(boxes_dt.numpy().astype(self._dtype, copy=False))
             else:
                 raise TypeError(f"Expected boxes dtype {self._dtype}, got {boxes_dt.dtype}")
 
@@ -206,7 +206,7 @@ class RoiBatcher(GraphOp):
         if batch_indices is None and img_dt.shape[0] == 1 and self._sampling_ratio == 1:
             if mask_dt is not None and mask_dt.dtype != self._dtype:
                 if mask_dt.is_cpu:
-                    mask_dt = DeviceTensor.from_numpy(mask_dt.numpy().astype(self._dtype, copy=False))
+                    mask_dt = DeviceTensor(mask_dt.numpy().astype(self._dtype, copy=False))
                 else:
                     raise TypeError(f"Expected masks dtype {self._dtype}, got {mask_dt.dtype}")
 
@@ -225,11 +225,10 @@ class RoiBatcher(GraphOp):
                         trt_cache_dir=self._trt_cache_dir,
                         trt_fp16=self._trt_fp16,
                     )
-                out = self._gs_runner.run(
+                return self._gs_runner.run(
                     {"image_nchw": img_dt, "rois": boxes_dt, "inv_wh": inv_wh},
                     sync=sync,
                 )[self._gs_output_name]
-                return out.view(out.shape, memory_format="nchw")
 
             if self._gs_mask_runner is None:
                 gsm_bytes, gsm_out = self._build_gridsample_subgraph(with_masks=True)
@@ -241,35 +240,33 @@ class RoiBatcher(GraphOp):
                     trt_cache_dir=self._trt_cache_dir,
                     trt_fp16=self._trt_fp16,
                 )
-            out = self._gs_mask_runner.run(
+            return self._gs_mask_runner.run(
                 {"image_nchw": img_dt, "rois": boxes_dt, "inv_wh": inv_wh, "masks": mask_dt},
                 sync=sync,
             )[self._gs_mask_output_name]
-            return out.view(out.shape, memory_format="nchw")
 
         # Multi-frame or multi-sample path falls back to RoiAlign
         if batch_indices is None:
-            bidx_dt = DeviceTensor.from_numpy(np.zeros((num_rois,), dtype=np.int64))
+            bidx_dt = DeviceTensor(np.zeros((num_rois,), dtype=np.int64))
         else:
             bidx_dt = as_device_tensor(batch_indices)
             if bidx_dt.shape != (num_rois,):
                 raise ValueError(f"Expected batch_indices of shape ({num_rois},), got {bidx_dt.shape}")
             if bidx_dt.dtype != np.dtype(np.int64):
                 if bidx_dt.is_cpu:
-                    bidx_dt = DeviceTensor.from_numpy(bidx_dt.numpy().astype(np.int64, copy=False))
+                    bidx_dt = DeviceTensor(bidx_dt.numpy().astype(np.int64, copy=False))
                 else:
                     raise TypeError(f"Expected batch_indices dtype int64, got {bidx_dt.dtype}")
 
         if mask_dt is None:
-            out = self._runner.run(
+            return self._runner.run(
                 {"image_nchw": img_dt, "rois": boxes_dt, "batch_indices": bidx_dt},
                 sync=sync,
             )[self._output_name]
-            return out.view(out.shape, memory_format="nchw")
 
         if mask_dt.dtype != self._dtype:
             if mask_dt.is_cpu:
-                mask_dt = DeviceTensor.from_numpy(mask_dt.numpy().astype(self._dtype, copy=False))
+                mask_dt = DeviceTensor(mask_dt.numpy().astype(self._dtype, copy=False))
             else:
                 raise TypeError(f"Expected masks dtype {self._dtype}, got {mask_dt.dtype}")
 
@@ -284,8 +281,8 @@ class RoiBatcher(GraphOp):
                 trt_fp16=self._trt_fp16,
             )
 
-        mask_bidx_dt = DeviceTensor.from_numpy(np.arange(num_rois, dtype=np.int64))
-        out = self._mask_runner.run(
+        mask_bidx_dt = DeviceTensor(np.arange(num_rois, dtype=np.int64))
+        return self._mask_runner.run(
             {
                 "image_nchw": img_dt,
                 "rois": boxes_dt,
@@ -295,7 +292,6 @@ class RoiBatcher(GraphOp):
             },
             sync=sync,
         )[self._mask_output_name]
-        return out.view(out.shape, memory_format="nchw")
 
     def close(self) -> None:
         """Release the primary and secondary `IOBindingRunner` instances."""

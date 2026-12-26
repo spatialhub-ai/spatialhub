@@ -424,9 +424,9 @@ class DepthAnything3Adapter:
         """Run inference pass on preprocessed arrays via IOBindingRunner."""
         return runner.run(
             {
-                "image": DeviceTensor.from_numpy(np_inputs["imgs"], memory_format="nchw"),
-                "extrinsics_in": DeviceTensor.from_numpy(np_inputs["ex_t_norm"]),
-                "intrinsics_in": DeviceTensor.from_numpy(np_inputs["in_t"]),
+                "image": DeviceTensor(np_inputs["imgs"]),
+                "extrinsics_in": DeviceTensor(np_inputs["ex_t_norm"]),
+                "intrinsics_in": DeviceTensor(np_inputs["in_t"]),
             }
         )
 

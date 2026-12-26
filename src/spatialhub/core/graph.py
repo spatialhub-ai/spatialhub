@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from pathlib import Path
 import struct
 
 import numpy as np
@@ -301,7 +302,7 @@ class GraphBuilder:
             ir_version: Target ONNX IR version (default: `8`).
 
         Returns:
-            Serialized ONNX model bytes loadable by `IOBindingRunner.from_bytes` or `GraphOp`.
+            Serialized ONNX model bytes loadable by `Session`.
         """
         nodes = list(self._nodes)
         if isinstance(outputs, Mapping):
@@ -326,6 +327,27 @@ class GraphBuilder:
         )
 
 
+def export_onnx(model_bytes: bytes, path: str | Path) -> Path:
+    """Write serialized ONNX ``ModelProto`` bytes to an ``.onnx`` file.
+
+    Args:
+        model_bytes: Serialized ONNX model bytes (for example from ``GraphBuilder.build``).
+        path: Destination ``.onnx`` file path. Parent directories are created if missing.
+
+    Returns:
+        Path: Destination path on disk.
+
+    Raises:
+        TypeError: If ``model_bytes`` is not ``bytes`` or ``bytearray``.
+    """
+    if not isinstance(model_bytes, (bytes, bytearray)):
+        raise TypeError(f"Expected serialized model bytes, got {type(model_bytes).__name__}")
+    out_path = Path(path)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out_path.write_bytes(bytes(model_bytes))
+    return out_path
+
+
 __all__ = [
     "GraphBuilder",
     "GraphTensor",
@@ -334,4 +356,5 @@ __all__ = [
     "attr_int",
     "attr_ints",
     "attr_str",
+    "export_onnx",
 ]

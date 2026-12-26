@@ -1,4 +1,4 @@
-"""Unit and integration tests for DepthUnprojector and tiered GL upload."""
+"""Unit and integration tests for UnprojectDepth and tiered GL upload."""
 
 from __future__ import annotations
 
@@ -9,20 +9,20 @@ import onnxruntime as ort
 import pytest
 
 from spatialhub.core import DeviceTensor, write_gl_buffer
-from spatialhub.graphops import DepthUnprojector
-from spatialhub.graphops.blocks import normalized_ray_grid
+from spatialhub.ops import UnprojectDepth
+from spatialhub.ops.blocks import normalized_ray_grid
 from spatialhub.utils.camera import unproject_depth_map
 
 
-class TestDepthUnprojector:
+class TestUnprojectDepth:
     """Tests ray-grid unprojection parity, depth masking, flatten mode, and CUDA execution."""
 
     def test_validation(self):
         K = np.eye(3, dtype=np.float32)
         with pytest.raises(ValueError, match="positive"):
-            DepthUnprojector(0, 4, K, providers="cpu")
+            UnprojectDepth(0, 4, K, providers="cpu")
         with pytest.raises(ValueError, match="Focal lengths"):
-            DepthUnprojector(4, 4, np.zeros((3, 3), dtype=np.float32), providers="cpu")
+            UnprojectDepth(4, 4, np.zeros((3, 3), dtype=np.float32), providers="cpu")
 
     def test_parity_with_utils_unproject_depth_map(self):
         K = np.array([[500.0, 0.0, 2.0], [0.0, 500.0, 1.5], [0.0, 0.0, 1.0]], dtype=np.float32)
@@ -36,13 +36,13 @@ class TestDepthUnprojector:
         )
         expected = unproject_depth_map(depth, K, z_min=0.1, z_max=10.0)
 
-        with DepthUnprojector(3, 4, K, z_min=0.1, z_max=10.0, providers="cpu") as unproj:
-            out_dt = unproj.run(depth, sync=True)
+        with UnprojectDepth(3, 4, K, z_min=0.1, z_max=10.0, providers="cpu") as unproj:
+            out_dt = unproj(depth, sync=True)
             assert out_dt.shape == (1, 3, 4, 3)
             np.testing.assert_allclose(out_dt.numpy()[0], expected, rtol=1e-5, atol=1e-5)
 
-        with DepthUnprojector(3, 4, K, z_min=0.1, z_max=10.0, flatten=True, providers="cpu") as flat_unproj:
-            flat_dt = flat_unproj.run(depth, sync=True)
+        with UnprojectDepth(3, 4, K, z_min=0.1, z_max=10.0, flatten=True, providers="cpu") as flat_unproj:
+            flat_dt = flat_unproj(depth, sync=True)
             assert flat_dt.shape == (1, 12, 3)
             np.testing.assert_allclose(flat_dt.numpy()[0], expected.reshape(12, 3), rtol=1e-5, atol=1e-5)
 
@@ -61,8 +61,8 @@ class TestDepthUnprojector:
             return
 
         depth = np.full((1, 1, 3, 4), 2.0, dtype=np.float32)
-        with DepthUnprojector(3, 4, K, flatten=True, providers="cuda") as unproj:
-            pts_gpu = unproj.run(depth, sync=True)
+        with UnprojectDepth(3, 4, K, flatten=True, providers="cuda") as unproj:
+            pts_gpu = unproj(depth, sync=True)
             assert pts_gpu.device == "cuda"
             assert pts_gpu.shape == (1, 12, 3)
 

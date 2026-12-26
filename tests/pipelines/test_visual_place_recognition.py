@@ -26,7 +26,7 @@ from pipelines.visual_place_recognition import (
     verify_pair_pnp,
 )
 from spatialhub.core import TensorSpec, Transform2D
-from spatialhub.graphops import ImagePreprocessor, L2Normalizer
+from spatialhub.ops import L2Normalize, PreprocessImage
 from spatialhub.structures import CameraIntrinsics, DepthMap, KeypointMatches, RigidTransform3D
 from spatialhub.utils import project_points_to_image, save_image
 from spatialhub.utils import project_points_to_image
@@ -231,7 +231,7 @@ class TestMatchPair:
         img_a = np.zeros((50, 100, 3), dtype=np.uint8)
         img_b = np.zeros((50, 100, 3), dtype=np.uint8)
 
-        with ImagePreprocessor(
+        with PreprocessImage(
             channels=1,
             resize_hw=(64, 64),
             resize_mode="letterbox",
@@ -263,7 +263,7 @@ class TestMatchPair:
         }
 
         img = np.zeros((40, 60, 3), dtype=np.uint8)
-        with ImagePreprocessor(
+        with PreprocessImage(
             channels=1,
             resize_hw=(80, 120),
             resize_mode="resize",
@@ -298,7 +298,7 @@ class TestMatchPair:
 
         img_a = np.full((32, 32, 3), 20, dtype=np.uint8)
         img_b = np.full((32, 32, 3), 200, dtype=np.uint8)
-        with ImagePreprocessor(channels=1, pixel_scale=1.0 / 255.0, pad_to_multiple=32, providers="cpu") as preproc:
+        with PreprocessImage(channels=1, pixel_scale=1.0 / 255.0, pad_to_multiple=32, providers="cpu") as preproc:
             matches = match_pair(mock_matcher, preproc, img_a, img_b)
 
         assert len(matches) == 0
@@ -340,8 +340,8 @@ class TestEncodeAndFusion:
         mock_descriptor.run.side_effect = _fake_desc
 
         with (
-            ImagePreprocessor(channels=3, resize_hw=(16, 16), providers="cuda") as preproc,
-            L2Normalizer(ndim=2, input_dtype=np.float32, providers="cuda") as normalizer,
+            PreprocessImage(channels=3, resize_hw=(16, 16), providers="cuda") as preproc,
+            L2Normalize(ndim=2, input_dtype=np.float32, providers="cuda") as normalizer,
         ):
             emb = encode_database(records, mock_descriptor, preproc, normalizer)
             assert emb.features.shape == (5, 8)

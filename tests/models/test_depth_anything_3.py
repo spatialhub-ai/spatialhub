@@ -36,10 +36,12 @@ def _make_mock_da3_session(
         out_nodes.append(node)
     session.get_outputs.return_value = out_nodes
 
+    outputs_np = [dummy_depth, dummy_conf, dummy_sky, dummy_ext, dummy_int]
+    session.run.return_value = outputs_np
     mock_binding = MagicMock()
     mock_binding.get_outputs.return_value = [
         ort.OrtValue.ortvalue_from_numpy(arr, "cpu", 0)
-        for arr in (dummy_depth, dummy_conf, dummy_sky, dummy_ext, dummy_int)
+        for arr in outputs_np
     ]
     session.io_binding.return_value = mock_binding
     return session
@@ -89,8 +91,8 @@ class TestDepthAnything3Init:
         expected_files: list[str],
     ):
         """Test that adapter correctly infers variant and maps model names to ONNX files."""
-        with patch("spatialhub.core.runtime.resolve_model_path") as mock_resolve, \
-             patch("spatialhub.core.runtime.create_ort_session") as mock_session:
+        with patch("spatialhub.models.depth_anything_3.adapter.resolve_model_path") as mock_resolve, \
+             patch("spatialhub.core.session.create_ort_session") as mock_session:
 
             mock_resolve.side_effect = lambda **kwargs: Path(f"/fake/cache/{kwargs['filename']}")
             mock_sess_inst = MagicMock()
@@ -117,8 +119,8 @@ class TestDepthAnything3Init:
 
     def test_custom_process_res_and_method(self):
         """Test initializing adapter with custom process_res and process_res_method."""
-        with patch("spatialhub.core.runtime.resolve_model_path") as mock_resolve, \
-             patch("spatialhub.core.runtime.create_ort_session") as mock_session:
+        with patch("spatialhub.models.depth_anything_3.adapter.resolve_model_path") as mock_resolve, \
+             patch("spatialhub.core.session.create_ort_session") as mock_session:
 
             mock_resolve.return_value = Path("/fake/cache/da3_base.onnx")
             mock_sess_inst = MagicMock()
@@ -138,8 +140,8 @@ class TestDepthAnything3Init:
 class TestDepthAnything3Inference:
     """Test suite for DepthAnything3 forward inference and result structuring."""
 
-    @patch("spatialhub.core.runtime.resolve_model_path")
-    @patch("spatialhub.core.runtime.create_ort_session")
+    @patch("spatialhub.models.depth_anything_3.adapter.resolve_model_path")
+    @patch("spatialhub.core.session.create_ort_session")
     def test_estimate_depth_single_image(self, mock_session, mock_resolve):
         """Test end-to-end forward call on dummy image array."""
         mock_resolve.return_value = Path("/fake/cache/da3_base.onnx")
@@ -167,8 +169,8 @@ class TestDepthAnything3Inference:
         assert result.intrinsics.matrix.shape == (1, 3, 3)
         assert result.extrinsics.matrix.shape == (1, 4, 4)
 
-    @patch("spatialhub.core.runtime.resolve_model_path")
-    @patch("spatialhub.core.runtime.create_ort_session")
+    @patch("spatialhub.models.depth_anything_3.adapter.resolve_model_path")
+    @patch("spatialhub.core.session.create_ort_session")
     def test_estimate_depth_single_array_and_user_intrinsics(self, mock_session, mock_resolve):
         """Test forward call with single array input, DeviceTensor input, and user intrinsics."""
         mock_resolve.return_value = Path("/fake/cache/da3_base.onnx")
@@ -192,8 +194,8 @@ class TestDepthAnything3Inference:
         assert result.confidence.shape == (1, 480, 640)
         assert np.allclose(result.intrinsics.matrix[0], user_k)
 
-    @patch("spatialhub.core.runtime.resolve_model_path")
-    @patch("spatialhub.core.runtime.create_ort_session")
+    @patch("spatialhub.models.depth_anything_3.adapter.resolve_model_path")
+    @patch("spatialhub.core.session.create_ort_session")
     def test_estimate_depth_metric_scaling_applied(self, mock_session, mock_resolve):
         """Test that da3metric_large scales canonical depth by focal / 300 when intrinsics are provided."""
         mock_resolve.return_value = Path("/fake/cache/da3metric_large.onnx")
@@ -215,8 +217,8 @@ class TestDepthAnything3Inference:
         assert result.depth_type == "metric"
         assert np.allclose(result.depth, 2.0)
 
-    @patch("spatialhub.core.runtime.resolve_model_path")
-    @patch("spatialhub.core.runtime.create_ort_session")
+    @patch("spatialhub.models.depth_anything_3.adapter.resolve_model_path")
+    @patch("spatialhub.core.session.create_ort_session")
     def test_estimate_depth_metric_scaling_missing_intrinsics_warns(self, mock_session, mock_resolve):
         """Test that da3metric_large logs warning and leaves depth unscaled when intrinsics are missing."""
         mock_resolve.return_value = Path("/fake/cache/da3metric_large.onnx")
@@ -248,8 +250,8 @@ class TestDepthAnything3Inference:
         mock_runner.close.assert_called_once()
         assert len(adapter.runners) == 0
 
-    @patch("spatialhub.core.runtime.resolve_model_path")
-    @patch("spatialhub.core.runtime.create_ort_session")
+    @patch("spatialhub.models.depth_anything_3.adapter.resolve_model_path")
+    @patch("spatialhub.core.session.create_ort_session")
     def test_estimate_depth_preserves_device_tensor_when_no_cpu_postprocess(self, mock_session, mock_resolve):
         """When input matches model output size and no sky/metric scaling runs, depth stays DeviceTensor."""
         mock_resolve.return_value = Path("/fake/cache/da3_base.onnx")

@@ -1,4 +1,4 @@
-"""Unit and integration tests for ImagePreprocessor and RoiBatcher."""
+"""Unit and integration tests for PreprocessImage and ExtractRois."""
 
 from __future__ import annotations
 
@@ -7,29 +7,29 @@ import onnxruntime as ort
 import pytest
 
 from spatialhub.core import DeviceTensor
-from spatialhub.graphops import ImagePreprocessor, RoiBatcher
+from spatialhub.ops import ExtractRois, PreprocessImage
 
 
-class TestImagePreprocessor:
+class TestPreprocessImage:
     """Tests HWC/NHWC uint8 -> NCHW float16/float32 conversion, resize, and normalization."""
 
     def test_validation_errors(self):
         with pytest.raises(ValueError, match="channels"):
-            ImagePreprocessor(channels=0, providers="cpu")
+            PreprocessImage(channels=0, providers="cpu")
         with pytest.raises(ValueError, match="mean and std"):
-            ImagePreprocessor(channels=3, mean=(0.0, 0.0), providers="cpu")
+            PreprocessImage(channels=3, mean=(0.0, 0.0), providers="cpu")
         with pytest.raises(ValueError, match="std values"):
-            ImagePreprocessor(channels=3, std=(1.0, 0.0, 1.0), providers="cpu")
+            PreprocessImage(channels=3, std=(1.0, 0.0, 1.0), providers="cpu")
         with pytest.raises(ValueError, match="resize_hw"):
-            ImagePreprocessor(resize_hw=(0, 32), providers="cpu")
+            PreprocessImage(resize_hw=(0, 32), providers="cpu")
 
     def test_cpu_hwc_uint8_normalize_and_resize(self):
         mean = (0.485, 0.456, 0.406)
         std = (0.229, 0.224, 0.225)
         img = np.arange(4 * 6 * 3, dtype=np.uint8).reshape(4, 6, 3)
 
-        with ImagePreprocessor(mean=mean, std=std, providers="cpu") as preproc:
-            out_dt = preproc.run(img, sync=True)
+        with PreprocessImage(mean=mean, std=std, providers="cpu") as preproc:
+            out_dt = preproc(img, sync=True)
             assert isinstance(out_dt, DeviceTensor)
             assert out_dt.shape == (1, 3, 4, 6)
             assert out_dt.dtype == np.float32
@@ -40,24 +40,24 @@ class TestImagePreprocessor:
             expected_nchw = np.transpose(expected, (2, 0, 1))[None, ...]
             np.testing.assert_allclose(out_dt.numpy(), expected_nchw, rtol=1e-5, atol=1e-5)
 
-        with ImagePreprocessor(resize_hw=(8, 12), output_dtype=np.float16, providers="cpu") as resizer:
+        with PreprocessImage(resize_hw=(8, 12), output_dtype=np.float16, providers="cpu") as resizer:
             batch = np.stack([img, img], axis=0)
-            out_fp16 = resizer.run(batch, sync=True)
+            out_fp16 = resizer(batch, sync=True)
             assert out_fp16.shape == (2, 3, 8, 12)
             assert out_fp16.dtype == np.float16
 
     def test_validation_extended_options(self):
         with pytest.raises(ValueError, match="resize_mode"):
-            ImagePreprocessor(resize_mode="crop", providers="cpu")
+            PreprocessImage(resize_mode="crop", providers="cpu")
         with pytest.raises(ValueError, match="requires resize_hw"):
-            ImagePreprocessor(resize_mode="letterbox", providers="cpu")
+            PreprocessImage(resize_mode="letterbox", providers="cpu")
         with pytest.raises(ValueError, match="pad_to_multiple"):
-            ImagePreprocessor(pad_to_multiple=0, providers="cpu")
+            PreprocessImage(pad_to_multiple=0, providers="cpu")
 
     def test_cpu_single_channel_and_pad_to_multiple(self):
         img = np.full((10, 14, 1), 128, dtype=np.uint8)
-        with ImagePreprocessor(channels=1, pad_to_multiple=8, providers="cpu") as preproc:
-            out_dt = preproc.run(img, sync=True)
+        with PreprocessImage(channels=1, pad_to_multiple=8, providers="cpu") as preproc:
+            out_dt = preproc(img, sync=True)
             assert out_dt.shape == (1, 1, 16, 16)
             assert out_dt.dtype == np.float32
             arr = out_dt.numpy()
@@ -68,13 +68,13 @@ class TestImagePreprocessor:
     def test_cpu_letterbox_preserves_aspect_ratio(self):
         # 10x20 image into 20x20 target -> scales to 10x20, pads 5 top and 5 bottom
         img = np.full((10, 20, 3), 255, dtype=np.uint8)
-        with ImagePreprocessor(
+        with PreprocessImage(
             resize_hw=(20, 20),
             resize_mode="letterbox",
             pad_value=0.0,
             providers="cpu",
         ) as preproc:
-            out_dt = preproc.run(img, sync=True)
+            out_dt = preproc(img, sync=True)
             assert out_dt.shape == (1, 3, 20, 20)
             arr = out_dt.numpy()
             np.testing.assert_allclose(arr[0, :, :5, :], 0.0, atol=1e-6)
@@ -84,13 +84,13 @@ class TestImagePreprocessor:
     def test_cpu_letterbox_tall_and_asymmetric_padding(self):
         # tall 20x10 into 20x20 -> pads 5 left and 5 right
         tall = np.full((20, 10, 3), 255, dtype=np.uint8)
-        with ImagePreprocessor(
+        with PreprocessImage(
             resize_hw=(20, 20),
             resize_mode="letterbox",
             pad_value=0.0,
             providers="cpu",
         ) as preproc:
-            out_dt = preproc.run(tall, sync=True)
+            out_dt = preproc(tall, sync=True)
             assert out_dt.shape == (1, 3, 20, 20)
             arr = out_dt.numpy()
             np.testing.assert_allclose(arr[0, :, :, :5], 0.0, atol=1e-6)
@@ -100,13 +100,13 @@ class TestImagePreprocessor:
         # odd/asymmetric padding: 10x20 into 21x21 -> scale=21/20=1.05 -> new_h=10, new_w=21
         # total_pad_h=11 -> pad_top=5, pad_bottom=6
         wide = np.full((2, 10, 20, 3), 200, dtype=np.uint8)
-        with ImagePreprocessor(
+        with PreprocessImage(
             resize_hw=(21, 21),
             resize_mode="letterbox",
             pad_value=0.0,
             providers="cpu",
         ) as preproc:
-            out_dt = preproc.run(wide, sync=True)
+            out_dt = preproc(wide, sync=True)
             assert out_dt.shape == (2, 3, 21, 21)
             arr = out_dt.numpy()
             np.testing.assert_allclose(arr[:, :, :5, :], 0.0, atol=1e-6)
@@ -127,7 +127,7 @@ class TestImagePreprocessor:
             dtype=np.float32,
         ).reshape(1, 3, 1, 1)
 
-        with ImagePreprocessor(
+        with PreprocessImage(
             mean=mean,
             std=std,
             resize_hw=(20, 20),
@@ -135,7 +135,7 @@ class TestImagePreprocessor:
             pad_value=pad_val,
             providers="cpu",
         ) as preproc:
-            arr = preproc.run(img, sync=True).numpy()
+            arr = preproc(img, sync=True).numpy()
             assert arr.shape == (1, 3, 20, 20)
             np.testing.assert_allclose(arr[:, :, :5, :], np.broadcast_to(expected_pad, (1, 3, 5, 20)), atol=1e-5)
             np.testing.assert_allclose(arr[:, :, 5:15, :], np.broadcast_to(expected_fg, (1, 3, 10, 20)), atol=1e-5)
@@ -143,15 +143,15 @@ class TestImagePreprocessor:
 
     def test_cpu_pad_to_multiple_exact_and_combined_with_resize(self):
         exact = np.full((2, 16, 24, 1), 64, dtype=np.uint8)
-        with ImagePreprocessor(channels=1, pad_to_multiple=8, providers="cpu") as preproc:
-            out_dt = preproc.run(exact, sync=True)
+        with PreprocessImage(channels=1, pad_to_multiple=8, providers="cpu") as preproc:
+            out_dt = preproc(exact, sync=True)
             assert out_dt.shape == (2, 1, 16, 24)
             np.testing.assert_allclose(out_dt.numpy(), 64.0 / 255.0, atol=1e-5)
 
         # resize_hw=(10, 14) with pad_to_multiple=8 -> padded to (16, 16)
         img = np.full((6, 8, 3), 255, dtype=np.uint8)
-        with ImagePreprocessor(resize_hw=(10, 14), pad_to_multiple=8, providers="cpu") as preproc:
-            arr = preproc.run(img, sync=True).numpy()
+        with PreprocessImage(resize_hw=(10, 14), pad_to_multiple=8, providers="cpu") as preproc:
+            arr = preproc(img, sync=True).numpy()
             assert arr.shape == (1, 3, 16, 16)
             np.testing.assert_allclose(arr[0, :, :10, :14], 1.0, atol=1e-5)
             np.testing.assert_allclose(arr[0, :, 10:, :], 0.0, atol=1e-6)
@@ -162,7 +162,7 @@ class TestImagePreprocessor:
             pytest.skip("CUDAExecutionProvider is not available")
 
         img = np.full((2, 10, 20, 3), 255, dtype=np.uint8)
-        with ImagePreprocessor(
+        with PreprocessImage(
             resize_hw=(20, 20),
             resize_mode="letterbox",
             pad_to_multiple=16,
@@ -170,7 +170,7 @@ class TestImagePreprocessor:
             output_dtype=np.float16,
             providers="cuda",
         ) as preproc:
-            out_gpu = preproc.run(img, sync=True)
+            out_gpu = preproc(img, sync=True)
             assert out_gpu.device == "cuda"
             assert out_gpu.dtype == np.float16
             # letterbox -> 20x20, pad_to_multiple=16 -> 32x32
@@ -182,14 +182,14 @@ class TestImagePreprocessor:
             np.testing.assert_allclose(arr[:, :, :, 20:], 0.0, atol=1e-3)
 
 
-class TestRoiBatcher:
+class TestExtractRois:
     """Tests RoiAlign cropping, empty-box short-circuiting, and GPU chaining."""
 
     def test_empty_rois_returns_none(self):
         img_nchw = np.zeros((1, 3, 16, 16), dtype=np.float32)
         empty_boxes = np.zeros((0, 4), dtype=np.float32)
-        with RoiBatcher((8, 8), providers="cpu") as batcher:
-            assert batcher.run(img_nchw, empty_boxes) is None
+        with ExtractRois((8, 8), providers="cpu") as batcher:
+            assert batcher(img_nchw, empty_boxes) is None
 
     def test_cpu_roi_batcher_and_renormalization(self):
         img = np.zeros((2, 3, 16, 16), dtype=np.float32)
@@ -198,8 +198,8 @@ class TestRoiBatcher:
         boxes = np.array([[2.0, 2.0, 6.0, 6.0], [8.0, 8.0, 12.0, 12.0]], dtype=np.float32)
         batch_indices = np.array([0, 1], dtype=np.int64)
 
-        with RoiBatcher((4, 4), mean=(1.0, 1.0, 1.0), std=(0.5, 0.5, 0.5), providers="cpu") as batcher:
-            out_dt = batcher.run(img, boxes, batch_indices=batch_indices, sync=True)
+        with ExtractRois((4, 4), mean=(1.0, 1.0, 1.0), std=(0.5, 0.5, 0.5), providers="cpu") as batcher:
+            out_dt = batcher(img, boxes, batch_indices=batch_indices, sync=True)
             assert out_dt is not None
             assert out_dt.shape == (2, 3, 4, 4)
             arr = out_dt.numpy()
@@ -214,10 +214,10 @@ class TestRoiBatcher:
         frame = np.full((16, 16, 3), 255, dtype=np.uint8)
         boxes = np.array([[2.0, 2.0, 10.0, 10.0], [4.0, 4.0, 12.0, 12.0]], dtype=np.float32)
 
-        with ImagePreprocessor(providers="cuda") as preproc, RoiBatcher((6, 6), providers="cuda") as batcher:
-            img_gpu = preproc.run(frame, sync=False)
+        with PreprocessImage(providers="cuda") as preproc, ExtractRois((6, 6), providers="cuda") as batcher:
+            img_gpu = preproc(frame, sync=False)
             assert img_gpu.device == "cuda"
-            rois_gpu = batcher.run(img_gpu, boxes, sync=True)
+            rois_gpu = batcher(img_gpu, boxes, sync=True)
             assert rois_gpu is not None
             assert rois_gpu.device == "cuda"
             assert rois_gpu.shape == (2, 3, 6, 6)
@@ -232,8 +232,8 @@ class TestRoiBatcher:
         masks_half[0, 0:2, 0:2] = 1.0
         masks_half[1, 6:8, 6:8] = 1.0
 
-        with RoiBatcher((4, 4), mask_threshold=0.5, providers="cpu") as batcher:
-            out_dt = batcher.run(img, boxes, masks=masks_half, sync=True)
+        with ExtractRois((4, 4), mask_threshold=0.5, providers="cpu") as batcher:
+            out_dt = batcher(img, boxes, masks=masks_half, sync=True)
             assert out_dt is not None
             assert out_dt.shape == (2, 3, 4, 4)
             arr = out_dt.numpy()
@@ -245,11 +245,11 @@ class TestRoiBatcher:
             np.testing.assert_allclose(arr[1, :, 0:2, 0:2], 0.0, atol=1e-4)
 
             # Empty K == 0 with empty masks still returns None cleanly
-            empty = batcher.run(img, np.zeros((0, 4), dtype=np.float32), masks=np.zeros((0, 8, 8), dtype=np.float32))
+            empty = batcher(img, np.zeros((0, 4), dtype=np.float32), masks=np.zeros((0, 8, 8), dtype=np.float32))
             assert empty is None
 
             with pytest.raises(ValueError, match="masks matching boxes"):
-                batcher.run(img, boxes, masks=np.ones((1, 8, 8), dtype=np.float32))
+                batcher(img, boxes, masks=np.ones((1, 8, 8), dtype=np.float32))
 
     def test_cuda_roi_batcher_with_masks_fp16(self):
         if "CUDAExecutionProvider" not in ort.get_available_providers():
@@ -261,11 +261,11 @@ class TestRoiBatcher:
         masks[0, 0, :8, :8] = 1.0
 
         with (
-            ImagePreprocessor(output_dtype=np.float16, providers="cuda") as preproc,
-            RoiBatcher((4, 4), dtype=np.float16, providers="cuda") as batcher,
+            PreprocessImage(output_dtype=np.float16, providers="cuda") as preproc,
+            ExtractRois((4, 4), dtype=np.float16, providers="cuda") as batcher,
         ):
-            img_gpu = preproc.run(frame, sync=False)
-            rois_gpu = batcher.run(img_gpu, boxes, masks=masks, sync=True)
+            img_gpu = preproc(frame, sync=False)
+            rois_gpu = batcher(img_gpu, boxes, masks=masks, sync=True)
             assert rois_gpu is not None
             assert rois_gpu.device == "cuda"
             assert rois_gpu.dtype == np.float16
@@ -286,8 +286,8 @@ class TestRoiBatcher:
         masks[0, :4, :4] = 1.0
         masks[1, 4:, 4:] = 1.0
 
-        with RoiBatcher((4, 4), providers="cpu") as batcher:
-            out_dt = batcher.run(img_dt, boxes, batch_indices=batch_indices, masks=masks, sync=True)
+        with ExtractRois((4, 4), providers="cpu") as batcher:
+            out_dt = batcher(img_dt, boxes, batch_indices=batch_indices, masks=masks, sync=True)
             assert out_dt is not None
             arr = out_dt.numpy()
             np.testing.assert_allclose(arr[0, :, :2, :2], 1.0, atol=1e-4)
@@ -297,7 +297,7 @@ class TestRoiBatcher:
 
 
 class TestTransform2DParity:
-    """Tests that Transform2D.from_letterbox matches ImagePreprocessor ONNX padding."""
+    """Tests that Transform2D.from_letterbox matches PreprocessImage ONNX padding."""
 
     def test_transform_letterbox_matches_actual_onnx_odd_padding(self):
         from spatialhub.core import Transform2D
@@ -305,7 +305,7 @@ class TestTransform2DParity:
         # Use odd aspect/padding (31x53 -> 64x64) so integer //2 pad parity is exercised
         src = np.zeros((31, 53, 1), dtype=np.uint8)
         src[10, 20, 0] = 255
-        with ImagePreprocessor(
+        with PreprocessImage(
             channels=1,
             pixel_scale=1.0 / 255.0,
             resize_hw=(64, 64),
@@ -313,7 +313,7 @@ class TestTransform2DParity:
             pad_to_multiple=32,
             providers="cpu",
         ) as preproc:
-            out = preproc.run(src, sync=True).numpy()[0, 0]
+            out = preproc(src, sync=True).numpy()[0, 0]
             y_out, x_out = np.unravel_index(np.argmax(out), out.shape)
             mapped = Transform2D.from_letterbox((31, 53), (64, 64)).to_source_points(
                 np.array([[float(x_out), float(y_out)]], dtype=np.float32)
@@ -325,16 +325,16 @@ class TestImageGraphBlocks:
     """Tests for composable transpose, cast, and convert_color GraphBuilder blocks."""
 
     def _run_block(self, build_fn, inp: np.ndarray) -> np.ndarray:
-        from spatialhub.core import GraphBuilder, IOBindingRunner
+        from spatialhub.core import GraphBuilder, Session
 
         gb = GraphBuilder("test_block")
         x = gb.input("in", inp.dtype, ["N" if i == 0 else s for i, s in enumerate(inp.shape)])
         y = build_fn(gb, x)
-        with IOBindingRunner.from_bytes(gb.build({"out": y}), providers="cpu") as runner:
-            return runner.run({"in": inp}, sync=True)["out"].numpy()
+        with Session(gb.build({"out": y}), providers="cpu") as sess:
+            return sess.run({"in": inp}, sync=True)["out"].numpy()
 
     def test_transpose_and_cast(self):
-        from spatialhub.graphops.blocks import cast, transpose
+        from spatialhub.ops.blocks import cast, transpose
 
         img = np.arange(2 * 3 * 4 * 3, dtype=np.uint8).reshape(2, 3, 4, 3)
         out = self._run_block(lambda gb, x: cast(gb, transpose(gb, x, (0, 3, 1, 2)), np.float16), img)
@@ -342,7 +342,7 @@ class TestImageGraphBlocks:
         np.testing.assert_allclose(out, np.transpose(img, (0, 3, 1, 2)).astype(np.float16))
 
     def test_convert_color_modes(self):
-        from spatialhub.graphops.blocks import convert_color, transpose
+        from spatialhub.ops.blocks import convert_color, transpose
 
         rgb = np.array([[[[10, 50, 200], [30, 60, 90]]]], dtype=np.uint8)
         bgr = self._run_block(lambda gb, x: convert_color(gb, x, "RGB", "BGR", channel_axis=-1), rgb)
@@ -370,8 +370,8 @@ class TestImageGraphBlocks:
         np.testing.assert_array_equal(rgba[:, 0], gray_u8[..., 0])
 
     def test_dynamic_resize_letterbox_pad_and_normalize_noop(self):
-        from spatialhub.core import GraphBuilder, IOBindingRunner
-        from spatialhub.graphops.blocks import letterbox, normalize, pad_to_multiple, resize, transpose
+        from spatialhub.core import GraphBuilder, Session
+        from spatialhub.ops.blocks import letterbox, normalize, pad_to_multiple, resize, transpose
 
         img = np.full((1, 10, 20, 3), 200, dtype=np.uint8)
         gb = GraphBuilder("dyn_spatial")
@@ -381,8 +381,8 @@ class TestImageGraphBlocks:
         cur = transpose(gb, x, (0, 3, 1, 2))
         cur = letterbox(gb, cur, dst_hw, pad_value=0.0)
         cur = pad_to_multiple(gb, cur, mult, pad_value=0.0)
-        with IOBindingRunner.from_bytes(gb.build({"out": cur}), providers="cpu") as runner:
-            out = runner.run(
+        with Session(gb.build({"out": cur}), providers="cpu") as sess:
+            out = sess.run(
                 {
                     "in": img,
                     "size": np.array([20, 20], dtype=np.int64),

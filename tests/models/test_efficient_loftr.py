@@ -33,8 +33,8 @@ class TestEfficientLoFTRInit:
     ])
     def test_init_resolves_correct_variant_filename(self, variant: str, expected_file: str):
         """Test that model variant resolves the expected ONNX filename and passes providers."""
-        with patch("spatialhub.core.runtime.resolve_model_path") as mock_resolve, \
-             patch("spatialhub.core.runtime.create_ort_session") as mock_session:
+        with patch("spatialhub.models.efficient_loftr.adapter.resolve_model_path") as mock_resolve, \
+             patch("spatialhub.core.session.create_ort_session") as mock_session:
 
             fake_path = Path(f"/fake/models/{expected_file}")
             mock_resolve.return_value = fake_path
@@ -184,7 +184,7 @@ class TestEfficientLoFTRMatching:
         return adapter
 
     def test_match_mocked_session_success(self, mocked_adapter: EfficientLoFTRAdapter):
-        """Test successful feature matching with coordinate unscaling via IOBindingRunner."""
+        """Test successful feature matching with coordinate unscaling via Session."""
         img_a = np.zeros((480, 640, 3), dtype=np.uint8)
         img_b = np.zeros((480, 640, 3), dtype=np.uint8)
 

@@ -32,7 +32,7 @@ $$
 
 | Constructor | What It Represents | Scale `(sx, sy)` & Offset `(tx, ty)` |
 | :--- | :--- | :--- |
-| `from_resize(source_hw, target_hw)` | Direct resize (`ImagePreprocessor(resize_hw=...)`) | Stretches width (`dst_w / src_w`) and height (`dst_h / src_h`), zero offset |
+| `from_resize(source_hw, target_hw)` | Direct resize (`PreprocessImage(resize_hw=...)`) | Stretches width (`dst_w / src_w`) and height (`dst_h / src_h`), zero offset |
 | `from_letterbox(source_hw, target_hw, center=True)` | Aspect-preserving resize + padding bars | Uniform scale `min(dst_w / src_w, dst_h / src_h)`, equal padding `(pad_x, pad_y)` |
 | `from_roi(source_hw, bbox_xyxy, target_hw)` | Cropping box `[x1, y1, x2, y2]` into a fixed patch | Scales box width/height to `target_hw`, shifting `(x1, y1)` to `(0, 0)` |
 

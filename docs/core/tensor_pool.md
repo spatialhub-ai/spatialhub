@@ -51,12 +51,12 @@ with TensorPool(
 
 `TensorPool` is especially useful for holding **model outputs** on CUDA without allocating fresh tensors on every `run()`.
 
-When binding a pre-allocated pool to `IOBindingRunner`, pass the sized slice **`out_view = out_pool.acquire(K)`** (not the full `out_pool.backing` tensor) whenever $K$ is smaller than `max_batch`. That gives ONNX Runtime the exact `(K, 256)` shape it expects for that frame while still pointing directly into your pre-allocated buffer:
+When binding a pre-allocated pool to `Session`, pass the sized slice **`out_view = out_pool.acquire(K)`** (not the full `out_pool.backing` tensor) whenever $K$ is smaller than `max_batch`. That gives ONNX Runtime the exact `(K, 256)` shape it expects for that frame while still pointing directly into your pre-allocated buffer:
 
 ```python title="bind_output_pool.py"
 import numpy as np
 import onnxruntime as ort
-from spatialhub.core import IOBindingRunner, TensorPool
+from spatialhub.core import Session, TensorPool
 
 if "CUDAExecutionProvider" in ort.get_available_providers():
     with (
@@ -65,22 +65,22 @@ if "CUDAExecutionProvider" in ort.get_available_providers():
             dtype=np.float32,
             device="cuda",
         ) as out_pool,
-        IOBindingRunner.from_model(
-            "weights/embedder.onnx",
-            providers="cuda",
-        ) as embedder,
+        Session("weights/embedder.onnx", providers="cuda") as embedder,
     ):
         roi_batch = np.zeros((5, 3, 224, 224), dtype=np.float32)
 
-        # Acquire a zero-copy (5, 256) view and bind it as the output destination
+        # Acquire a zero-copy (5, 256) view and write straight into pool VRAM
         out_view = out_pool.acquire(count=len(roi_batch))
         if out_view is not None:
-            embedder.bind_output("embeddings", buffer=out_view)
-            embedder.run({"pixel_values": roi_batch}, sync=True)
+            embedder.run(
+                {"pixel_values": roi_batch},
+                out={"embeddings": out_view},
+                sync=True,
+            )
             embeddings = out_view.numpy()
 ```
 
-When the next frame has a different object count—say `2` instead of `5`—simply call `out_view = out_pool.acquire(2)` and `embedder.bind_output("embeddings", buffer=out_view)` before running.
+When the next frame has a different object count—say `2` instead of `5`—simply call `out_view = out_pool.acquire(2)` and pass `out={"embeddings": out_view}` to `embedder.run(...)`.
 
 ---
 

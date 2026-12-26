@@ -21,11 +21,11 @@ ONNX Runtime already provides `session.io_binding()` to keep one model's tensors
 
     ```python title="vpr_with_spatialhub.py"
     # Write each batch's L2-normalized descriptors straight into a GPU bank slice
-    normalizer.run(descriptors, out=bank_buffer[start:end], sync=False)
+    normalizer(descriptors, out=bank_buffer[start:end], sync=False)
 
     # Score all database vectors in VRAM and copy only top-K indices to CPU
-    scores = similarity.run(normalized_query, bank, sync=False)
-    top_scores, top_indices = topk.run(scores, k=3, sync=True)
+    scores = similarity(normalized_query, bank, sync=False)
+    top_scores, top_indices = topk(scores, k=3, sync=True)
 
     # Match keypoints and check whether a single 3D pose explains the pair
     matches = match_pair(matcher_model, matcher_preproc, db_img, query_img)
@@ -49,13 +49,13 @@ Each SpatialHub component covers one clear piece of plumbing while keeping model
 
 | Stage | SpatialHub Component | Role in This Pipeline | What You Can Customize |
 | :--- | :--- | :--- | :--- |
-| **Model Wiring** | `IOBindingRunner`, `TensorSpec` | Reads input/output names, shapes, and dtypes from each model | Load different descriptor or matcher weights |
-| **Frame Prep** | `ImagePreprocessor`, `to_color` | Uploads compact `uint8` frames; resizes, pads, and normalizes on GPU | Change `channels`, `mean`/`std`, `resize_hw`, `pad_to_multiple` |
+| **Model Wiring** | `Session`, `TensorSpec` | Reads input/output names, shapes, and dtypes from each model | Load different descriptor or matcher weights |
+| **Frame Prep** | `PreprocessImage`, `to_color` | Uploads compact `uint8` frames; resizes, pads, and normalizes on GPU | Change `channels`, `mean`/`std`, `resize_hw`, `pad_to_multiple` |
 | **Bank Storage** | `TensorPool`, `DeviceTensor`, `FeatureEmbedding` | Allocates one contiguous GPU buffer for all database vectors | Slice views for temporal windows or subsets |
-| **Vector Search** | `L2Normalizer`, `CosineSimilarity`, `TopK` | Normalizes vectors and ranks top-`K` matches on GPU | Change `k` dynamically at query time |
+| **Vector Search** | `L2Normalize`, `CosineSimilarity`, `TopK` | Normalizes vectors and ranks top-`K` matches on GPU | Change `k` dynamically at query time |
 | **Matching** | `KeypointMatches`, `Transform2D` | Wraps pixel pairs + scores and un-maps resized/padded coordinates | Support resized or cropped matcher inputs |
 | **6-DoF Check** | `DepthMap`, `unproject_points`, `solve_pnp_ransac`, `RigidTransform3D` | Estimates relative 3D camera pose and filters outlier pairs | Adjust consensus thresholds for your scene |
-| **3D Fusion** | `DepthUnprojector`, `transform_points` | Lifts verified pair depth maps on GPU and aligns both point clouds | Stream to a live viewer instead of saving `.ply` |
+| **3D Fusion** | `UnprojectDepth`, `transform_points` | Lifts verified pair depth maps on GPU and aligns both point clouds | Stream to a live viewer instead of saving `.ply` |
 
 ![Place Recognition Pipeline Architecture](../assets/vpr_workflow.svg)
 
@@ -69,14 +69,15 @@ Dense image tensors, global descriptors, similarity scores, and full-frame depth
 
 DINOv2 and EfficientLoFTR expect completely different inputs, and even within DINOv2, exported graphs vary in resolution (`224x224` or larger multiples of `14`), batch mode (dynamic batch size vs. fixed static batch), embedding dimension (`384`, `768`, `1024`), and numeric precision (`float32` vs. `float16`).
 
-Instead of hardcoding those properties in multiple places, load each model with `IOBindingRunner` and read its graph signature via `.input()` and `.output()`. Each returns a `TensorSpec` holding `.name`, `.shape`, and `.dtype`:
+Instead of hardcoding those properties in multiple places, load each model with `Session` and read its graph signature via `.input()` and `.output()`. Each returns a `TensorSpec` holding `.name`, `.shape`, and `.dtype`:
 
 ```python title="inspect_and_prepare.py"
 import numpy as np
-from spatialhub.core import IOBindingRunner, ImagePreprocessor
+from spatialhub.core import Session
+from spatialhub.ops import PreprocessImage
 from spatialhub.utils.constants import IMAGENET_MEAN, IMAGENET_STD
 
-descriptor_model = IOBindingRunner.from_model(
+descriptor_model = Session(
     args.descriptor_model,
     providers=args.providers,
 )
@@ -85,7 +86,7 @@ hw = descriptor_input.shape[-2:]
 
 # Configure DINOv2 preprocessing from the loaded graph's shape and dtype:
 # letterbox keeps aspect ratio square, and ImageNet mean/std centers RGB pixels
-descriptor_preprocessor = ImagePreprocessor(
+descriptor_preprocessor = PreprocessImage(
     channels=3,
     mean=IMAGENET_MEAN,
     std=IMAGENET_STD,
@@ -98,14 +99,14 @@ descriptor_preprocessor = ImagePreprocessor(
 
 Notice how `all(isinstance(d, int) for d in hw)` handles both static-shape graphs (where `hw` is `(224, 224)`) and dynamic-shape exports (where `shape` contains symbolic strings like `"height"` and falls back to `(224, 224)`).
 
-EfficientLoFTR uses a separate `ImagePreprocessor` because its architecture expects grayscale images in `[0, 1]` whose height and width are divisible by `32` (so its multi-scale feature pyramid downsamples evenly). Converting RGB frames to single-channel grayscale on CPU via `to_color(img, "GRAY")` cuts the PCIe upload by 3x before GPU padding:
+EfficientLoFTR uses a separate `PreprocessImage` because its architecture expects grayscale images in `[0, 1]` whose height and width are divisible by `32` (so its multi-scale feature pyramid downsamples evenly). Converting RGB frames to single-channel grayscale on CPU via `to_color(img, "GRAY")` cuts the PCIe upload by 3x before GPU padding:
 
 ```python title="matcher_prep_setup.py"
-matcher_model = IOBindingRunner.from_model(
+matcher_model = Session(
     args.matcher_model,
     providers=args.providers,
 )
-matcher_preprocessor = ImagePreprocessor(
+matcher_preprocessor = PreprocessImage(
     channels=1,
     pixel_scale=1.0 / 255.0,
     pad_to_multiple=32,
@@ -121,15 +122,16 @@ Before any query arrives, `encode_database()` encodes every sampled frame from t
 A naive loop copies every batch of DINOv2 outputs back to CPU (`descriptors.numpy()`), concatenates them with NumPy, and uploads the finished `(N, D)` array back to GPU for search. To avoid that GPU-CPU-GPU round-trip:
 
 1. **`TensorPool`** pre-allocates one contiguous `(capacity, D)` GPU buffer (`bank_buffer`) sized for the whole database.
-2. **`L2Normalizer.run(..., out=bank_buffer[start:end])`** normalizes each batch and writes the unit vectors directly into that slice of `bank_buffer` inside VRAM.
+2. **`L2Normalize(..., out=bank_buffer[start:end])`** normalizes each batch and writes the unit vectors directly into that slice of `bank_buffer` inside VRAM.
 3. **`FeatureEmbedding`** wraps the valid slice `bank_buffer[:total_frames]` with explicit metadata (`embedding_type="global"`, `l2_normalized=True`).
 
 ```python title="encode_database_bank.py"
-from spatialhub.core import L2Normalizer, TensorPool
+from spatialhub.core import TensorPool
+from spatialhub.ops import L2Normalize
 from spatialhub.structures import FeatureEmbedding
 from spatialhub.utils import load_image
 
-normalizer = L2Normalizer(
+normalizer = L2Normalize(
     ndim=2,
     input_dtype=descriptor_input.dtype,
     providers=args.providers,
@@ -156,7 +158,7 @@ with TensorPool(
         imgs = [load_image(r.rgb_path, color_mode="RGB") for r in batch]
         if static_batch is not None and len(imgs) < static_batch:
             imgs.extend([imgs[-1]] * (static_batch - len(imgs)))
-        batch_tensor = descriptor_preprocessor.run(
+        batch_tensor = descriptor_preprocessor(
             np.stack(imgs, axis=0),
             sync=False,
         )
@@ -164,7 +166,7 @@ with TensorPool(
             {input_spec.name: batch_tensor},
             sync=False,
         )[output_spec.name]
-        normalizer.run(
+        normalizer(
             descriptors,
             out=bank_buffer[start : start + len(imgs)],
             sync=False,
@@ -180,7 +182,7 @@ with TensorPool(
 
 Three design details make this work across different model exports:
 
-- **Float16 safety**: `L2Normalizer` casts `float16` features up to `float32` before squaring and summing, preventing numeric overflow while emitting `float32` unit vectors for dot-product search.
+- **Float16 safety**: `L2Normalize` casts `float16` features up to `float32` before squaring and summing, preventing numeric overflow while emitting `float32` unit vectors for dot-product search.
 - **Static vs. dynamic batching**: If an export locks `batch_size` (e.g., `16`), `encode_database()` rounds `capacity` up to a multiple of `step`, repeats the last image on the tail batch so every inference call sees a full batch, and trims back to `[:total_frames]`.
 - **Lifetime & temporal slicing**: `bank_buffer[:total_frames]` is a `DeviceTensor` view that holds its own reference to the underlying GPU memory after `TensorPool` closes. In single-camera SLAM, you can also slice `db_embeddings.features[:t - min_gap]` to exclude recent frames without copying or building a mask tensor.
 
@@ -188,31 +190,31 @@ Three design details make this work across different model exports:
 
 Because every row in `db_embeddings.features` already has unit L2 length, normalizing the query descriptor once lets **`CosineSimilarity`** score the entire database with a single matrix multiply (`query @ database.T`), and **`TopK`** selects the highest-scoring indices on GPU.
 
-Passing `sync=False` queues preprocessing, DINOv2 inference, normalization, and cosine scoring back-to-back on the GPU stream without pausing Python; passing `sync=True` on `topk.run(...)` waits once at the end so Python can read the compact `(1, K)` indices and scores:
+Passing `sync=False` queues preprocessing, DINOv2 inference, normalization, and cosine scoring back-to-back on the GPU stream without pausing Python; passing `sync=True` on `topk(...)` waits once at the end so Python can read the compact `(1, K)` indices and scores:
 
 ```python title="query_retrieval.py"
-from spatialhub.core import CosineSimilarity, TopK
+from spatialhub.ops import CosineSimilarity, TopK
 
 similarity = CosineSimilarity(providers=args.providers)
 topk = TopK(ndim=2, largest=True, sorted=True, providers=args.providers)
 
-query_tensor = descriptor_preprocessor.run(query_image, sync=False)
+query_tensor = descriptor_preprocessor(query_image, sync=False)
 query_desc = descriptor_model.run(
     {descriptor_input.name: query_tensor},
     sync=False,
 )[descriptor_model.output().name]
-normalized_query = normalizer.run(query_desc, sync=False)
+normalized_query = normalizer(query_desc, sync=False)
 
 # Compare (1, D) query against (N, D) database bank and select top-K on GPU
-similarity_scores = similarity.run(
+similarity_scores = similarity(
     normalized_query,
     db_embeddings.features,
     sync=False,
 )
-top_scores, top_indices = topk.run(similarity_scores, k=args.top_k, sync=True)
+top_scores, top_indices = topk(similarity_scores, k=args.top_k, sync=True)
 ```
 
-`L2Normalizer`, `CosineSimilarity`, and `TopK` are compiled with symbolic ONNX axes, so changing `--top-k` at runtime, adding more database frames, or switching to a larger embedding dimension requires no changes here.
+`L2Normalize`, `CosineSimilarity`, and `TopK` are compiled with symbolic ONNX axes, so changing `--top-k` at runtime, adding more database frames, or switching to a larger embedding dimension requires no changes here.
 
 ### Pair Matching
 
@@ -228,7 +230,7 @@ height, width = db_gray.shape[:2]
 
 # Stack both frames into one batch so slices do not alias the reused output buffer
 pair_input = np.stack([db_gray, q_gray], axis=0)
-pair_batch = matcher_preprocessor.run(pair_input, sync=False)
+pair_batch = matcher_preprocessor(pair_input, sync=False)
 db_tensor, q_tensor = pair_batch[0:1], pair_batch[1:2]
 
 in0, in1 = matcher_model.input_names[:2]
@@ -249,7 +251,7 @@ keypoints_b = frame_transform.to_source_points(keypoints_b)
 
 Two details prevent subtle bugs when adapting this stage:
 
-1. **Batch both grayscale frames together**: `IOBindingRunner` reuses its auto-bound output buffer across consecutive `run()` calls. Calling `matcher_preprocessor.run(db_gray)` followed by `matcher_preprocessor.run(q_gray)` would overwrite `db_tensor` in place with `q_gray` before EfficientLoFTR executes. Stacking them into a `(2, H, W, 1)` batch gives distinct zero-copy slices (`pair_batch[0:1]` and `pair_batch[1:2]`).
+1. **Batch both grayscale frames together**: `Session` reuses its auto-bound output buffer across consecutive calls. Calling `matcher_preprocessor(db_gray)` followed by `matcher_preprocessor(q_gray)` would overwrite `db_tensor` in place with `q_gray` before EfficientLoFTR executes. Stacking them into a `(2, H, W, 1)` batch gives distinct zero-copy slices (`pair_batch[0:1]` and `pair_batch[1:2]`).
 2. **Coordinate un-mapping with `transform_for()`**: If you configure `matcher_preprocessor` to resize or letterbox large images (assuming query and database share dimensions), EfficientLoFTR outputs keypoints in the *preprocessed* pixel grid. `matcher_preprocessor.transform_for((height, width))` returns the exact `Transform2D` so `to_source_points()` maps keypoints back to original sensor coordinates before bounds filtering drops any points that landed in padding bars.
 
 ### Pose Verification
@@ -288,13 +290,13 @@ Returning `RigidTransform3D | None` alongside the boolean `inlier_mask` cleanly 
 
 During verification, `unproject_points()` only lifts ~1,800 sparse keypoints on CPU. When fusing the full RGB-D views for the winning verified candidate (highest inlier count among accepted matches), however, each `640x480` depth map contains `307,200` pixels.
 
-**`DepthUnprojector`** precomputes the camera's normalized ray grid on GPU once and lifts both full `DepthMap` frames into `(N, H * W, 3)` 3D coordinates directly in VRAM (`flatten=True`). The database cloud is then transformed into the query camera's coordinate frame via `transform_points(..., winner.transform.matrix[0])`, lightly tinted green to make structural alignment easy to inspect, merged with the query cloud, and written to `.ply` with `trimesh`.
+**`UnprojectDepth`** precomputes the camera's normalized ray grid on GPU once and lifts both full `DepthMap` frames into `(N, H * W, 3)` 3D coordinates directly in VRAM (`flatten=True`). The database cloud is then transformed into the query camera's coordinate frame via `transform_points(..., winner.transform.matrix[0])`, lightly tinted green to make structural alignment easy to inspect, merged with the query cloud, and written to `.ply` with `trimesh`.
 
 ```python title="fuse_verified_pair.py"
-from spatialhub.core import DepthUnprojector
+from spatialhub.ops import UnprojectDepth
 from spatialhub.utils import transform_points
 
-with DepthUnprojector(
+with UnprojectDepth(
     height=height,
     width=width,
     intrinsics=calibration.rgb_intrinsics.matrix[0],
@@ -303,8 +305,8 @@ with DepthUnprojector(
     flatten=True,
     providers=args.providers,
 ) as unprojector:
-    db_pts = unprojector.run(winner_depth.depth[0], sync=True).numpy()[0]
-    q_pts = unprojector.run(query_depth.depth[0], sync=True).numpy()[0]
+    db_pts = unprojector(winner_depth.depth[0], sync=True).numpy()[0]
+    q_pts = unprojector(query_depth.depth[0], sync=True).numpy()[0]
 
 valid_db = db_pts[:, 2] > 0.0
 aligned_db_pts = transform_points(db_pts[valid_db], winner.transform.matrix[0])

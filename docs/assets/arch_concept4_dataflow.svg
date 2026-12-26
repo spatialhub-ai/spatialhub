@@ -79,8 +79,8 @@
     <g transform="translate(0, 0)">
       <rect width="390" height="72" rx="8" fill="#0b2545" fill-opacity="0.55" stroke="#38bdf8" stroke-width="1.5"/>
       <text x="195" y="19" text-anchor="middle" dominant-baseline="central" class="bus-title">CORE GPU RUNTIME</text>
-      <text x="195" y="38" text-anchor="middle" dominant-baseline="central" class="bus-sub">DeviceTensor &#8226; IOBindingRunner &#8226; TensorPool</text>
-      <text x="195" y="55" text-anchor="middle" dominant-baseline="central" class="node-sub" fill="#7dd3fc">ImagePreprocessor &#8226; RoiBatcher &#8226; Transform2D &#8226; DepthUnprojector</text>
+      <text x="195" y="38" text-anchor="middle" dominant-baseline="central" class="bus-sub">DeviceTensor &#8226; Session &#8226; TensorPool</text>
+      <text x="195" y="55" text-anchor="middle" dominant-baseline="central" class="node-sub" fill="#7dd3fc">PreprocessImage &#8226; ExtractRois &#8226; Transform2D &#8226; UnprojectDepth</text>
     </g>
     <g transform="translate(410, 0)">
       <rect width="390" height="72" rx="8" fill="#1e3a8a" fill-opacity="0.28" stroke="#2563eb" stroke-width="1.5"/>

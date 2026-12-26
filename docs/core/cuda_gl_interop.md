@@ -60,7 +60,7 @@ vertex_interop = (
     else None
 )
 
-# In a real GPU loop, `points_3d` comes from DepthUnprojector.run(..., sync=True)
+# In a real GPU loop, `points_3d` comes from UnprojectDepth(..., sync=True)
 points_3d = DeviceTensor.from_numpy(np.zeros((1, num_points, 3), dtype=np.float32))
 write_gl_buffer(
     gl_vertex_buffer,
@@ -112,7 +112,8 @@ Unlike 1D vertex buffers, a 2D `moderngl.Texture` is stored inside the GPU in a 
 
 ```python title="read_gl_texture_in_cuda.py"
 import moderngl
-from spatialhub.core import CudaGLTexture, ImagePreprocessor
+from spatialhub.core import CudaGLTexture
+from spatialhub.ops import PreprocessImage
 
 gl_context = moderngl.create_standalone_context()
 if CudaGLTexture.is_supported(gl_context, device_id=0):
@@ -121,14 +122,14 @@ if CudaGLTexture.is_supported(gl_context, device_id=0):
 
     with (
         CudaGLTexture(gl_texture, access="read_only") as tex_interop,
-        ImagePreprocessor(
+        PreprocessImage(
             resize_hw=(224, 224),
             providers="cuda",
-        ) as preprocessor,
+        ) as preprocess,
     ):
         with tex_interop.mapped_tensor() as frame_dt:
             # frame_dt defaults to (480, 640, 3) uint8, memory_format="hwc"
-            gpu_image = preprocessor.run(frame_dt, sync=True)
+            gpu_image = preprocess(frame_dt, sync=True)
             print("Preprocessed shape:", gpu_image.shape, gpu_image.device)
 
     gl_texture.release()

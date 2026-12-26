@@ -12,8 +12,8 @@ SpatialHub is a spatial perception library for building your own 3D systems. It 
 
 [`spatialhub.core`](core/overview.md) keeps multi-stage ONNX Runtime workflows (`CUDAExecutionProvider`, `TensorrtExecutionProvider`, `CPUExecutionProvider`) in GPU VRAM:
 
-- **Device Memory & Binding**: `DeviceTensor`, `IOBindingRunner`, and `TensorPool` chain ONNX outputs directly on device, pre-allocate fixed-capacity batch buffers, and support zero-copy axis-0 slicing.
-- **GPU Subgraphs**: `ImagePreprocessor`, `RoiBatcher`, and `DepthUnprojector` upload `uint8` frames once, crop masked ROIs, and back-project depth maps into 3D coordinates on GPU.
+- **Device Memory & Binding**: `DeviceTensor`, `Session`, and `TensorPool` chain ONNX outputs directly on device, pre-allocate fixed-capacity batch buffers, and support zero-copy axis-0 slicing.
+- **GPU Subgraphs**: `PreprocessImage`, `ExtractRois`, and `UnprojectDepth` upload `uint8` frames once, crop masked ROIs, and back-project depth maps into 3D coordinates on GPU.
 - **2D Coordinate Tracking**: `Transform2D` tracks resize, letterbox, and ROI crop provenance alongside camera intrinsics $K$.
 
 ### Spatial Data Structures
@@ -50,7 +50,7 @@ Dataclasses in [`spatialhub.structures`](structures/poses_and_cameras.md) standa
 ## Next Steps
 
 - **[Installation](getting_started/installation.md)**: Execution providers (`cpu`, `gpu`) and OpenGL rendering dependencies (`render`).
-- **[Core Runtime](core/overview.md)**: Learn `DeviceTensor`, `IOBindingRunner`, GPU preprocessing, `Transform2D`, and CUDA-GL interop.
+- **[Core Runtime](core/overview.md)**: Learn `DeviceTensor`, `Session`, GPU preprocessing, `Transform2D`, and CUDA-GL interop.
 - **[Quickstart](getting_started/quickstart.md)**: Connect an ONNX model through `core`, `structures`, and `utils`, then explore the sample script.
 - **[Structures](structures/poses_and_cameras.md)**: Inspect the standardized GPU/CPU containers and `.cpu()` bridge.
 - **[Point-Cloud Stream](pipelines/monocular_pointcloud_stream.md)**: Study a complete `core` + ModernGL + `glfw` blueprint.

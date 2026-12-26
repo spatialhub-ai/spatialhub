@@ -63,15 +63,15 @@ Choosing between plain ONNX Runtime, raw ORT `IOBinding`, PyTorch, and `spatialh
 | **GPU `uint8` prep & ROI crops** | Usually CPU OpenCV/NumPy | Write & export custom ONNX nodes | **Yes** (`torchvision`, `grid_sample`) | Built-in ONNX GPU subgraphs |
 | **Variable-batch buffer reuse** | Re-allocates per shape change | Manual pre-allocation & rebinding | Built-in CUDA caching allocator | Fixed-capacity `TensorPool` |
 | **2D resize, crop & $K$ tracking** | Manual math | Manual math | Manual math | Built-in (`Transform2D`) |
-| **GPU depth unprojection** | Manual CPU or custom ONNX | Write & export custom ONNX nodes | Easy in PyTorch (`meshgrid * Z`) | Built-in ONNX subgraph (`DepthUnprojector`) |
+| **GPU depth unprojection** | Manual CPU or custom ONNX | Write & export custom ONNX nodes | Easy in PyTorch (`meshgrid * Z`) | Built-in ONNX subgraph (`UnprojectDepth`) |
 | **OpenGL Buffer/Texture sharing** | Manual `ctypes` or CPU write | Manual `ctypes` or CPU write | Manual `ctypes` or CPU write | Built-in `ctypes` interop (`write_gl_buffer` falls back to CPU; textures require CUDA interop) |
 | **Training, autograd & Python math (`a + b`)** | No | No | **Yes** (full dynamic tensor math) | No |
 
 ### Custom Operators
 
-`spatialhub.core` provides memory handles and a few common subgraphs—it does not implement general math operators (`+`, matrix multiply, sorting, or NMS). When your application needs math beyond this subset without shipping PyTorch:
+`spatialhub.core` provides memory handles while `spatialhub.ops` provides common ONNX operators—neither implements general math operators (`+`, matrix multiply, sorting, or NMS). When your application needs math beyond this subset without shipping PyTorch:
 
-1. **Export it into `.onnx`**: Bake dense ops (mask decoding, custom transforms, post-processing) inside your model's `.onnx` graph, or as a standalone `.onnx` subgraph wrapped with `GraphOp` / `IOBindingRunner`.
+1. **Export it into `.onnx`**: Bake dense ops (mask decoding, custom transforms, post-processing) inside your model's `.onnx` graph, or compose a standalone `.onnx` subgraph using `GraphBuilder` and `Session`.
 2. **Use `moderngl` shaders**: In rendering apps, write custom per-pixel or per-vertex GPU math as GLSL shaders.
 3. **Use NumPy/OpenCV on compact outputs**: Small control tensors—like `(50, 4)` bounding boxes or `(50,)` scores—copy to CPU via `.numpy()` in microseconds, letting you use standard Python, NumPy, SciPy, or OpenCV for tracking, PnP, and filtering.
 
@@ -79,15 +79,15 @@ Choosing between plain ONNX Runtime, raw ORT `IOBinding`, PyTorch, and `spatialh
 
 ## Scope
 
-Treat `spatialhub.core` as independent helpers rather than an all-or-nothing architecture:
+Treat `spatialhub.core` and `spatialhub.ops` as independent helpers rather than an all-or-nothing architecture:
 
 | Bottleneck You Hit | Helper That Addresses It | Where It Stops |
 | :--- | :--- | :--- |
-| Reducing raw `IOBinding` + pointer boilerplate | `DeviceTensor`, `IOBindingRunner` | Inference binding & TensorRT cache only; you supply math/tracking |
-| `4x` CPU float upload & `K`-box crop loops | `ImagePreprocessor`, `RoiBatcher` | Standard resize/letterbox/pad/normalize and RoiAlign |
+| Reducing raw `IOBinding` + pointer boilerplate | `DeviceTensor`, `Session` | Inference binding & TensorRT cache only; you supply math/tracking |
+| `4x` CPU float upload & `K`-box crop loops | `PreprocessImage`, `ExtractRois` | Standard resize/letterbox/pad/normalize and RoiAlign |
 | Latency spikes when object counts vary (`K`) | `TensorPool` | Leading-axis batch pre-allocation |
 | Pixel & camera $K$ drift across resizes/crops | `Transform2D` | Axis-aligned 2D scale/offset only (no lens distortion or 3D poses) |
-| Slow CPU `meshgrid` depth-to-XYZ conversion | `DepthUnprojector` | Pinhole camera-frame unprojection (no smoothing, ICP, or fusion) |
+| Slow CPU `meshgrid` depth-to-XYZ conversion | `UnprojectDepth` | Pinhole camera-frame unprojection (no smoothing, ICP, or fusion) |
 | Slow CPU read/write to `moderngl` viewer | `CudaGLBuffer`, `CudaGLTexture` | Optional NVIDIA CUDA-GL sharing with automatic CPU fallback |
 
 ---
@@ -97,10 +97,10 @@ Treat `spatialhub.core` as independent helpers rather than an all-or-nothing arc
 Each chapter focuses on one concrete problem and introduces only concepts explained earlier:
 
 1. **[Keeping Data on the GPU](device_tensor.md)** — Wrapping NumPy arrays, `OrtValue`s, and CUDA pointers behind one handle (`DeviceTensor`).
-2. **[Running Models Without CPU Copies](iobinding_runner.md)** — Simplifying ORT `IOBinding`, TensorRT caching, chaining, and GPU sync (`IOBindingRunner`).
-3. **[GPU Image Prep & Object Crops](preprocessing_and_rois.md)** — Uploading `uint8` frames once and cropping detected boxes on GPU (`ImagePreprocessor`, `RoiBatcher`).
+2. **[Running Models Without CPU Copies](iobinding_runner.md)** — Simplifying ORT `IOBinding`, TensorRT caching, chaining, and GPU sync (`Session`).
+3. **[GPU Image Prep & Object Crops](preprocessing_and_rois.md)** — Uploading `uint8` frames once and cropping detected boxes on GPU (`PreprocessImage`, `ExtractRois`).
 4. **[Handling Changing Object Counts](tensor_pool.md)** — Pre-allocating reusable GPU batch slots (`TensorPool`).
 5. **[Tracking Coordinates & Calibration](spatial_transform.md)** — Mapping boxes, points, and camera intrinsics ($K$) across resizes and crops (`Transform2D`).
-6. **[Converting Depth to 3D Points](depth_unprojection.md)** — Pinhole unprojection on GPU (`DepthUnprojector`).
+6. **[Converting Depth to 3D Points](depth_unprojection.md)** — Pinhole unprojection on GPU (`UnprojectDepth`).
 7. **[OpenGL Interop](cuda_gl_interop.md)** — Sharing buffers and textures directly with `moderngl` (`CudaGLBuffer`, `CudaGLTexture`).
 8. **[Putting It All Together](end_to_end_pipeline.md)** — One example composition showing how these pieces sit alongside the rest of a 3D vision app.

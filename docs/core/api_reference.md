@@ -30,32 +30,32 @@ Complete symbol reference for `spatialhub.core`.
 
 ## Inference
 
-::: spatialhub.core.runtime.IOBindingRunner
+::: spatialhub.core.session.Session
     options:
       show_root_heading: true
       show_source: false
 
-::: spatialhub.core.runtime.GraphOp
+::: spatialhub.core.session.TensorSpec
     options:
       show_root_heading: true
       show_source: false
 
-::: spatialhub.core.runtime.TensorSpec
+::: spatialhub.core.graph.export_onnx
     options:
       show_root_heading: true
       show_source: false
 
-::: spatialhub.core.runtime.resolve_execution_providers
+::: spatialhub.core.loader.resolve_execution_providers
     options:
       show_root_heading: true
       show_source: false
 
-::: spatialhub.core.runtime.create_ort_session
+::: spatialhub.core.session.create_ort_session
     options:
       show_root_heading: true
       show_source: false
 
-::: spatialhub.core.runtime.resolve_model_path
+::: spatialhub.core.loader.resolve_model_path
     options:
       show_root_heading: true
       show_source: false

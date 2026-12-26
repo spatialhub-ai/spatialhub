@@ -63,7 +63,7 @@ uniform_tensor = as_device_tensor(rgb_frame)
 How multi-stage residency behaves across hardware backends in ONNX Runtime:
 
 - **CUDA (`"cuda"`)**: Persistent `OrtValue` allocations reside in GPU VRAM, and linear `data_ptr() + offset` views keep axis-0 slices (`dt[a:b]`, `dt.view(...)`) on device across chained stages.
-- **DirectML / CPU / Host-bound EPs**: When storage is a whole `ort.OrtValue` (`dt.ort_value` is not `None`), `IOBindingRunner` binds the `OrtValue` directly without copying to NumPy. Sub-buffer byte-offset pointer views (`data_ptr() + offset`) assume linear virtual addresses (such as CUDA) and should not be passed as raw pointers to handle-based drivers such as DirectX 12.
+- **DirectML / CPU / Host-bound EPs**: When storage is a whole `ort.OrtValue` (`dt.ort_value` is not `None`), `Session` binds the `OrtValue` directly without copying to NumPy. Sub-buffer byte-offset pointer views (`data_ptr() + offset`) assume linear virtual addresses (such as CUDA) and should not be passed as raw pointers to handle-based drivers such as DirectX 12.
 
 ---
 

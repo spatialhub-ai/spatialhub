@@ -16,11 +16,11 @@ ONNX Runtime (`onnxruntime-gpu`) already provides `session.io_binding()` so a si
 
     ```python title="gpu_resident_loop.py"
     # Upload compact uint8 once; keep tensor on GPU
-    depth_in = depth_preproc.run(frame_rgb, sync=False)
+    depth_in = depth_preproc(frame_rgb, sync=False)
     depth_out = depth_runner.run({"image": depth_in}, sync=False)
 
     # Back-project in VRAM & copy directly to OpenGL VBO
-    points_3d = unprojector.run(depth_out["depth"], sync=True)
+    points_3d = unprojector(depth_out["depth"], sync=True)
     write_gl_buffer(vbo, points_3d, interop=vertex_interop)
     color_tex.write(frame_rgb.tobytes())
     ```
@@ -43,10 +43,10 @@ At `1080p` (`1920x1080`), converting a `6.2 MB` `uint8` camera frame into `float
 
 | Stage Between Models | Plain ORT + OpenCV / NumPy | Using `core` | Practical Gain (`504x504` Depth) |
 | :--- | :--- | :--- | :--- |
-| **Pixel Upload & Prep** | CPU resize + normalize (`~11.0 ms` at `1080p`) | `ImagePreprocessor` (`uint8` H2D once) | `~1.9 ms` (`fp16`), 4x smaller upload |
+| **Pixel Upload & Prep** | CPU resize + normalize (`~11.0 ms` at `1080p`) | `PreprocessImage` (`uint8` H2D once) | `~1.9 ms` (`fp16`), 4x smaller upload |
 | **Calibration Rescaling** | Recompute `fx, fy, cx, cy` manually per model | `Transform2D.from_resize(...)` | Zero manual math across sizes |
-| **Graph Binding** | Hardcode tensor names, rank, and `fp16`/`fp32` casts | `IOBindingRunner` + `DeviceTensor.view` | One pipeline runs any `.onnx` depth graph |
-| **3D Unprojection** | Depth D2H + NumPy `meshgrid` (`~5.69 ms`) | `DepthUnprojector` cached GPU ray grid | `~0.43 ms` in VRAM, zero D2H copy |
+| **Graph Binding** | Hardcode tensor names, rank, and `fp16`/`fp32` casts | `Session` + `DeviceTensor.view` | One pipeline runs any `.onnx` depth graph |
+| **3D Unprojection** | Depth D2H + NumPy `meshgrid` (`~5.69 ms`) | `UnprojectDepth` cached GPU ray grid | `~0.43 ms` in VRAM, zero D2H copy |
 | **Display Handoff** | Stage 3 MB XYZ + resized RGB through CPU | `CudaGLBuffer` + static UV texture | Direct VRAM copy when GPU shared |
 
 ![Monocular Point-Cloud Stream Architecture](../assets/monocular_pointcloud_stream_workflow.svg)
@@ -65,14 +65,14 @@ $$K = \begin{bmatrix} f_x & 0 & c_x \\ 0 & f_y & c_y \\ 0 & 0 & 1 \end{bmatrix}$
 
 Focal lengths $(f_x, f_y)$ and optical center $(c_x, c_y)$ are measured in **pixels at the sensor resolution** (`source_hw`). When a depth model expects a different input shape `depth_hw` (such as resizing `1024x1024` or `480x640` into `504x504`), leaving $K$ unchanged shifts the optical center and distorts horizontal vs. vertical angles in 3D.
 
-Instead of hardcoding one model's resolution or `fp16`/`fp32` dtype, load your `.onnx` model first through `IOBindingRunner`, read its graph signature, and let `Transform2D` derive the scaled calibration $K_{\text{depth}}$.
+Instead of hardcoding one model's resolution or `fp16`/`fp32` dtype, load your `.onnx` model first through `Session`, read its graph signature, and let `Transform2D` derive the scaled calibration $K_{\text{depth}}$.
 
 !!! note "Adapting to Your Depth `.onnx` Model"
     This walkthrough loads `da3_small.onnx` as a concrete example. Because `da3_small.onnx` expects a 5D view tensor and optional `extrinsics_in`/`intrinsics_in` camera feeds, the snippet below prepares those feeds once at startup. Standard 4D depth models (`(1, 3, H, W)` image only) need none of the extra camera feeds—adjust the input/output lookup to match whichever `.onnx` graph you supply.
 
 ```python title="calibration_setup.py"
 import numpy as np
-from spatialhub.core import DeviceTensor, IOBindingRunner, Transform2D
+from spatialhub.core import DeviceTensor, Session, Transform2D
 from spatialhub.utils import load_image
 
 frame_rgb = load_image("examples/assets/room_image.jpg")
@@ -80,7 +80,7 @@ source_hw = frame_rgb.shape[:2]
 intrinsics_src = np.load("examples/assets/room_intrinsics.npy")
 
 # Inspect any depth model once so downstream stages match its signature
-depth_runner = IOBindingRunner.from_model(
+depth_runner = Session(
     "onnx_weight/static_fp16/da3_small.onnx",
     providers="cuda",
 )
@@ -123,14 +123,14 @@ Two operations repeat on every frame—turning `uint8` RGB images into normalize
 
 $$X = \frac{u - c_x}{f_x} \cdot Z, \qquad Y = \frac{v - c_y}{f_y} \cdot Z$$
 
-Notice that $\frac{u - c_x}{f_x}$ and $\frac{v - c_y}{f_y}$ depend only on `depth_hw` and `intrinsics_depth`—they never change between video frames. `DepthUnprojector` precomputes that entire normalized ray grid once in GPU VRAM at initialization, so per-frame back-projection reduces to an elementwise multiply on GPU (`~0.43 ms` vs. `~5.69 ms` rebuilding NumPy meshgrids on CPU).
+Notice that $\frac{u - c_x}{f_x}$ and $\frac{v - c_y}{f_y}$ depend only on `depth_hw` and `intrinsics_depth`—they never change between video frames. `UnprojectDepth` precomputes that entire normalized ray grid once in GPU VRAM at initialization, so per-frame back-projection reduces to an elementwise multiply on GPU (`~0.43 ms` vs. `~5.69 ms` rebuilding NumPy meshgrids on CPU).
 
-Meanwhile, `ImagePreprocessor` packs resizing, `HWC -> NCHW` transposition, dtype casting, and `(pixel * scale - mean) / std` normalization into a GPU subgraph so only compact `uint8` bytes cross PCIe:
+Meanwhile, `PreprocessImage` packs resizing, `HWC -> NCHW` transposition, dtype casting, and `(pixel * scale - mean) / std` normalization into a GPU subgraph so only compact `uint8` bytes cross PCIe:
 
 ```python title="gpu_subgraphs.py"
-from spatialhub.core import DepthUnprojector, ImagePreprocessor
+from spatialhub.ops import PreprocessImage, UnprojectDepth
 
-depth_preproc = ImagePreprocessor(
+depth_preproc = PreprocessImage(
     mean=(0.485, 0.456, 0.406),
     std=(0.229, 0.224, 0.225),
     pixel_scale=1.0 / 255.0,
@@ -139,7 +139,7 @@ depth_preproc = ImagePreprocessor(
     providers="cuda",
 )
 # Cache ray grid once; zero Z outside [z_min, z_max] to keep buffer size fixed
-unprojector = DepthUnprojector(
+unprojector = UnprojectDepth(
     height=depth_hw[0],
     width=depth_hw[1],
     intrinsics=intrinsics_depth,
@@ -159,11 +159,11 @@ Inside the frame loop, every stage passes `DeviceTensor` handles on the GPU:
 
 - Passing `sync=False` between `depth_preproc` -> `depth_runner` -> `unprojector` queues work asynchronously on the GPU without stalling Python between stages.
 - `DeviceTensor.view(...)` adapts shape (`4D <-> 5D`) with zero VRAM copy when required by the model.
-- Calling `sync=True` on `unprojector.run(...)` ensures the 3D vertex coordinates have finished computing before downstream code or OpenGL reads them.
+- Calling `sync=True` on `unprojector(...)` ensures the 3D vertex coordinates have finished computing before downstream code or OpenGL reads them.
 
 ```python title="inference_unprojection.py"
 # 1. Upload uint8 once -> normalized (1, 3, H_d, W_d) tensor in VRAM
-normalized_rgb = depth_preproc.run(frame_rgb, sync=False)
+normalized_rgb = depth_preproc(frame_rgb, sync=False)
 
 # 2. Match 4D or 5D input rank via zero-copy view and run inference
 model_in = (
@@ -178,7 +178,7 @@ depth_out = depth_runner.run(
 
 # 3. Lift (1, 1, H_d, W_d) depth to (1, H_d*W_d, 3) float32 points in VRAM
 depth_grid = depth_out[depth_out_meta.name].view((1, 1, *depth_hw))
-points_3d = unprojector.run(depth_grid, sync=True)
+points_3d = unprojector(depth_grid, sync=True)
 ```
 
 If your application is **headless** (obstacle detection, robotics collision checks, or saving point clouds), you stop right here—`points_3d` stays in GPU memory or exports via `.numpy()`. Interactive visualization adds one final bridge to put `points_3d` onto the screen.
@@ -228,7 +228,7 @@ Because depth networks vary by training recipe, adjust these four defaults if yo
 
 | Assumption | Default Behavior | How to Adapt Another Model |
 | :--- | :--- | :--- |
-| **Pixel Normalization** | ImageNet RGB (`pixel_scale=1/255`) | Adjust `mean`, `std`, and `pixel_scale` in `ImagePreprocessor(...)`. |
+| **Pixel Normalization** | ImageNet RGB (`pixel_scale=1/255`) | Adjust `mean`, `std`, and `pixel_scale` in `PreprocessImage(...)`. |
 | **Resize Aspect** | Direct resize (`Transform2D.from_resize`) | Use `Transform2D.from_letterbox` + padded inputs if stretching degrades accuracy. |
 | **Forward Depth Values** | Output represents positive meters in `[z_min, z_max]` | Invert/scale disparity outputs before unprojection or adjust `z_min`/`z_max`. |
 | **Constant Input Size** | Allocates `Transform2D` & `color_tex` once at `source_hw` | Re-initialize `MonocularPointCloudStream` if camera dimensions change mid-stream. |

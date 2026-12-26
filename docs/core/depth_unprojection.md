@@ -2,7 +2,7 @@
 
 A depth model outputs a single distance value $Z$ (in meters) at every pixel `(u, v)`. For tasks like robot obstacle avoidance, object sizing, 3D grasping, `.ply` export, or 3D visualization, you need full 3D coordinates `(X, Y, Z)` in meters rather than a flat depth grid.
 
-Doing that math on the CPU with NumPy `meshgrid` means copying millions of depth floats back over PCIe every frame. **`DepthUnprojector`** keeps the depth map on the GPU and converts it into 3D points directly in VRAM using `IOBindingRunner`. *(No OpenGL or rendering libraries are needed here.)*
+Doing that math on the CPU with NumPy `meshgrid` means copying millions of depth floats back over PCIe every frame. **`UnprojectDepth`** keeps the depth map on the GPU and converts it into 3D points directly in VRAM as a `Session` operator. *(No OpenGL or rendering libraries are needed here.)*
 
 ---
 
@@ -22,11 +22,11 @@ $$
 
 Notice something important: for a fixed image size `(H, W)` and camera calibration $K$, the ray slopes $\frac{u - c_x}{f_x}$ and $\frac{v - c_y}{f_y}$ **never change from frame to frame**.
 
-`DepthUnprojector` uses `normalized_ray_grid()` to precompute that `(1, 3, H, W)` table of rays **once at startup**. On every frame during your loop, the GPU only masks out invalid depths outside `[z_min, z_max]` (setting them to `(0, 0, 0)`) and multiplies valid depths by the ray table.
+`UnprojectDepth` uses `normalized_ray_grid()` to precompute that `(1, 3, H, W)` table of rays **once at startup**. On every frame during your loop, the GPU only masks out invalid depths outside `[z_min, z_max]` (setting them to `(0, 0, 0)`) and multiplies valid depths by the ray table.
 
 ![GPU Depth Unprojection Flow](../assets/core_pinhole_unprojection.svg)
 
-Note what `DepthUnprojector` stops at: it outputs raw camera-frame 3D coordinates `(X, Y, Z)` for a single depth map. Tasks such as metric scale alignment, temporal smoothing, ICP/pose registration, or multi-view surface fusion sit downstream in your application or `spatialhub.utils`.
+Note what `UnprojectDepth` stops at: it outputs raw camera-frame 3D coordinates `(X, Y, Z)` for a single depth map. Tasks such as metric scale alignment, temporal smoothing, ICP/pose registration, or multi-view surface fusion sit downstream in your application or `spatialhub.utils`.
 
 ---
 
@@ -41,7 +41,7 @@ Pick `flatten=False` or `flatten=True` based on what reads the 3D points next:
     ```python title="unproject_grid.py"
     import numpy as np
     import onnxruntime as ort
-    from spatialhub.core import DepthUnprojector
+    from spatialhub.ops import UnprojectDepth
 
     has_cuda = "CUDAExecutionProvider" in ort.get_available_providers()
     provider = "cuda" if has_cuda else "cpu"
@@ -51,7 +51,7 @@ Pick `flatten=False` or `flatten=True` based on what reads the 3D points next:
     )
     depth_map = np.full((1, 1, 480, 640), 1.5, dtype=np.float32)  # meters
 
-    with DepthUnprojector(
+    with UnprojectDepth(
         height=480,
         width=640,
         intrinsics=intrinsics,
@@ -59,8 +59,8 @@ Pick `flatten=False` or `flatten=True` based on what reads the 3D points next:
         z_max=10.0,
         flatten=False,
         providers=provider,
-    ) as unprojector:
-        point_map = unprojector.run(depth_map, sync=True)
+    ) as unproject:
+        point_map = unproject(depth_map, sync=True)
         print("Organized 3D grid:", point_map.shape, point_map.dtype)
         # Organized 3D grid: (1, 480, 640, 3) float32
     ```
@@ -72,7 +72,7 @@ Pick `flatten=False` or `flatten=True` based on what reads the 3D points next:
     ```python title="unproject_flat.py"
     import numpy as np
     import onnxruntime as ort
-    from spatialhub.core import DepthUnprojector
+    from spatialhub.ops import UnprojectDepth
 
     has_cuda = "CUDAExecutionProvider" in ort.get_available_providers()
     provider = "cuda" if has_cuda else "cpu"
@@ -82,7 +82,7 @@ Pick `flatten=False` or `flatten=True` based on what reads the 3D points next:
     )
     depth_map = np.full((480, 640), 2.0, dtype=np.float32)  # (H, W) also accepted
 
-    with DepthUnprojector(
+    with UnprojectDepth(
         height=480,
         width=640,
         intrinsics=intrinsics,
@@ -90,8 +90,8 @@ Pick `flatten=False` or `flatten=True` based on what reads the 3D points next:
         z_max=10.0,
         flatten=True,
         providers=provider,
-    ) as unprojector:
-        points_flat = unprojector.run(depth_map, sync=True)
+    ) as unproject:
+        points_flat = unproject(depth_map, sync=True)
         print("Flat 3D vertices:", points_flat.shape, points_flat.dtype)
         # Flat 3D vertices: (1, 307200, 3) float32
     ```
@@ -105,7 +105,8 @@ Suppose your camera is calibrated at `1920x1080`, but your depth network predict
 ```python title="unproject_scaled_camera.py"
 import numpy as np
 import onnxruntime as ort
-from spatialhub.core import DepthUnprojector, Transform2D
+from spatialhub.core import Transform2D
+from spatialhub.ops import UnprojectDepth
 
 has_cuda = "CUDAExecutionProvider" in ort.get_available_providers()
 provider = "cuda" if has_cuda else "cpu"
@@ -120,13 +121,13 @@ tf_depth = Transform2D.from_resize(
 )
 intrinsics_depth = tf_depth.transform_intrinsics(intrinsics_1080p)
 
-with DepthUnprojector(
+with UnprojectDepth(
     height=480,
     width=640,
     intrinsics=intrinsics_depth,
     providers=provider,
-) as unprojector:
-    points = unprojector.run(np.full((480, 640), 1.5, dtype=np.float32), sync=True)
+) as unproject:
+    points = unproject(np.full((480, 640), 1.5, dtype=np.float32), sync=True)
 ```
 
 ---

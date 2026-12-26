@@ -28,7 +28,7 @@
 
   <!-- Preprocessor -->
   <rect x="262" y="154" width="194" height="84" rx="8" fill="#1e1b4b" stroke="#6366f1"/>
-  <text x="359" y="186" fill="#f8fafc" font-size="12.5" font-weight="600" text-anchor="middle">ImagePreprocessor</text>
+  <text x="359" y="186" fill="#f8fafc" font-size="12.5" font-weight="600" text-anchor="middle">PreprocessImage</text>
   <text x="359" y="208" fill="#a5b4fc" font-size="11" text-anchor="middle">gpu_image (1, 3, 640, 640)</text>
 
   <!-- Branches from gpu_image -->
@@ -38,7 +38,7 @@
 
   <!-- Branch 1: Detector -> Transform2D -->
   <rect x="510" y="92" width="176" height="62" rx="8" fill="#1e1b4b" stroke="#6366f1"/>
-  <text x="598" y="118" fill="#f8fafc" font-size="12.5" font-weight="600" text-anchor="middle">Detector Runner</text>
+  <text x="598" y="118" fill="#f8fafc" font-size="12.5" font-weight="600" text-anchor="middle">Detector Session</text>
   <text x="598" y="138" fill="#a5b4fc" font-size="11" text-anchor="middle">boxes_640 (.numpy())</text>
 
   <line x1="686" y1="123" x2="720" y2="123" stroke="#fbbf24" stroke-width="2" marker-end="url(#arr-a)"/>
@@ -47,12 +47,12 @@
   <text x="814" y="118" fill="#eff6ff" font-size="12.5" font-weight="600" text-anchor="middle">Transform2D</text>
   <text x="814" y="138" fill="#93c5fd" font-size="11" text-anchor="middle">1080p boxes &amp; scaled K</text>
 
-  <!-- Branch 2: RoiBatcher -> Embedder + TensorPool -->
+  <!-- Branch 2: ExtractRois -> Embedder + TensorPool -->
   <rect x="510" y="166" width="176" height="62" rx="8" fill="#1e1b4b" stroke="#6366f1"/>
-  <text x="598" y="192" fill="#f8fafc" font-size="12.5" font-weight="600" text-anchor="middle">RoiBatcher</text>
+  <text x="598" y="192" fill="#f8fafc" font-size="12.5" font-weight="600" text-anchor="middle">ExtractRois</text>
   <text x="598" y="212" fill="#a5b4fc" font-size="11" text-anchor="middle">K crops (K, 3, 224, 224)</text>
 
-  <!-- Detector boxes feed RoiBatcher -->
+  <!-- Detector boxes feed ExtractRois -->
   <line x1="598" y1="154" x2="598" y2="164" stroke="#fbbf24" stroke-width="1.8" marker-end="url(#arr-a)"/>
 
   <line x1="686" y1="197" x2="720" y2="197" stroke="#38bdf8" stroke-width="2" marker-end="url(#arr-b)"/>
@@ -61,15 +61,15 @@
   <text x="814" y="192" fill="#f8fafc" font-size="12.5" font-weight="600" text-anchor="middle">Embedder + TensorPool</text>
   <text x="814" y="212" fill="#a5b4fc" font-size="11" text-anchor="middle">Pool slice (K, 256)</text>
 
-  <!-- Branch 3: Depth -> Unprojector -->
+  <!-- Branch 3: Depth -> UnprojectDepth -->
   <rect x="510" y="242" width="176" height="62" rx="8" fill="#1e1b4b" stroke="#6366f1"/>
-  <text x="598" y="268" fill="#f8fafc" font-size="12.5" font-weight="600" text-anchor="middle">Depth Runner</text>
+  <text x="598" y="268" fill="#f8fafc" font-size="12.5" font-weight="600" text-anchor="middle">Depth Session</text>
   <text x="598" y="288" fill="#a5b4fc" font-size="11" text-anchor="middle">depth (1, 1, 640, 640)</text>
 
   <line x1="686" y1="273" x2="720" y2="273" stroke="#38bdf8" stroke-width="2" marker-end="url(#arr-b)"/>
 
   <rect x="726" y="242" width="176" height="62" rx="8" fill="#1e1b4b" stroke="#6366f1"/>
-  <text x="814" y="268" fill="#f8fafc" font-size="12.5" font-weight="600" text-anchor="middle">DepthUnprojector</text>
+  <text x="814" y="268" fill="#f8fafc" font-size="12.5" font-weight="600" text-anchor="middle">UnprojectDepth</text>
   <text x="814" y="288" fill="#a5b4fc" font-size="11" text-anchor="middle">3D points (sync=True)</text>
 
   <!-- Exits -->

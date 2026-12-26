@@ -1,11 +1,11 @@
-# Model Runner
+# Session Execution
 
 ONNX Runtime actually gives you two built-in ways to execute a model:
 
 - **`session.run()`**: Takes NumPy arrays in CPU RAM and returns NumPy arrays in CPU RAM.
 - **`session.io_binding()` / `OrtValue`**: Built directly into `onnxruntime-gpu`, letting you bind inputs and outputs directly in GPU VRAM so outputs pass from Model 1 to Model 2 without touching CPU memory.
 
-You do not need `spatialhub.core` just to keep ONNX Runtime inference on the GPU—raw `io_binding()` already supports that. However, writing raw `IOBinding` code across multiple stages requires repetitive bookkeeping: tracking CUDA device ordinals, pinning Python objects so memory is not freed mid-inference, wrapping bare pointers, and deciding when output descriptors need re-binding. **`IOBindingRunner`** wraps a standard `ort.InferenceSession` to turn that boilerplate into clean `DeviceTensor` calls.
+You do not need `spatialhub.core` just to keep ONNX Runtime inference on the GPU—raw `io_binding()` already supports that. However, writing raw `IOBinding` code across multiple stages requires repetitive bookkeeping: tracking CUDA device ordinals, pinning Python objects so memory is not freed mid-inference, wrapping bare pointers, and deciding when output descriptors need re-binding. **`Session`** wraps a standard `ort.InferenceSession` (or loads a model directly) to turn that boilerplate into clean `DeviceTensor` calls.
 
 === "Standard session.run()"
 
@@ -26,12 +26,12 @@ You do not need `spatialhub.core` just to keep ONNX Runtime inference on the GPU
     gpu_emb = binding1.get_outputs()[0]
     ```
 
-=== "With IOBindingRunner"
+=== "With Session"
 
-    ```python title="iobinding_runner_chain.py"
+    ```python title="session_chain.py"
     # Wraps the same ORT IOBinding with DeviceTensor views and lifecycle checks
-    out1 = runner1.run({"images": gpu_frame}, sync=False)
-    out2 = runner2.run({"features": out1["embeddings"]}, sync=True)
+    out1 = sess1.run({"images": gpu_frame}, sync=False)
+    out2 = sess2.run({"features": out1["embeddings"]}, sync=True)
     scores = out2["logits"].numpy()
     ```
 
@@ -39,43 +39,44 @@ You do not need `spatialhub.core` just to keep ONNX Runtime inference on the GPU
 
 ## Initialization
 
-Use `IOBindingRunner.from_model()` to open a local `.onnx` file—or download one automatically from Hugging Face Hub (including companion external-weight files when a large model is split across multiple files).
+Pass a local `.onnx` path (or call `resolve_model_path()` first to fetch Hub models along with any companion external-weight files), serialized `bytes`, or an existing `ort.InferenceSession` directly to `Session(...)`.
 
-Once loaded, `runner.inputs`, `runner.outputs`, `runner.providers`, `runner.input_names`, and `runner.output_names` tell you the exact input names, expected shapes, and data types (`float32` vs. `float16`) that the graph requires:
+Once loaded, `sess.inputs`, `sess.outputs`, `sess.providers`, `sess.input_names`, and `sess.output_names` tell you the exact input names, expected shapes, and data types (`float32` vs. `float16`) that the graph requires:
 
 ```python title="load_and_inspect.py"
-from spatialhub.core import IOBindingRunner
+from spatialhub.core import Session
 
-with IOBindingRunner.from_model(
-    "weights/detector.onnx",
-    providers="cuda",
-) as runner:
-    print("Running on:", runner.device, "| GPU index:", runner.device_id)
-    print("Providers:", runner.providers)
-    print("Inputs:", runner.inputs)
-    print("Outputs:", runner.outputs)
+with Session("weights/detector.onnx", providers="cuda") as sess:
+    print("Running on:", sess.device, "| GPU index:", sess.device_id)
+    print("Providers:", sess.providers)
+    print("Inputs:", sess.inputs)
+    print("Outputs:", sess.outputs)
 ```
 
-If you already built an `ort.InferenceSession` yourself elsewhere in your app, wrap it directly with `IOBindingRunner(session)`.
+If you already built an `ort.InferenceSession` elsewhere in your app, pass it directly to `Session(ort_session)`.
 
 ---
 
 ## Execution Providers
 
-ONNX Runtime delegates graph operations to an **Execution Provider (EP)** such as CPU, NVIDIA CUDA, or NVIDIA TensorRT. Pass a shorthand string instead of assembling provider dictionaries by hand:
+ONNX Runtime delegates graph operations to an **Execution Provider (EP)** such as CPU, NVIDIA CUDA, DirectML, AMD ROCm, Apple CoreML, Intel OpenVINO, or NVIDIA TensorRT. Pass a shorthand string instead of assembling provider dictionaries by hand:
 
-| `providers` Argument | Hardware Order Tried | What Happens If GPU Backend Is Missing |
+| `providers` Argument | Hardware Order Tried | What Happens If Backend Is Missing |
 | :--- | :--- | :--- |
-| `None`, `"auto"`, or `"default"` | `CUDA -> TensorRT -> CPU` | Falls back quietly to CPU |
+| `None` | `CUDA -> ROCm -> DirectML -> CoreML -> OpenVINO -> TensorRT -> MIGraphX -> CPU` | Falls back quietly to CPU |
 | `"cuda"` | `CUDA -> CPU` | Raises `RuntimeError` |
+| `"dml"` or `"directml"` | `DirectML -> CPU` | Raises `RuntimeError` |
+| `"rocm"` | `ROCm -> CPU` | Raises `RuntimeError` |
+| `"coreml"` | `CoreML -> CPU` | Raises `RuntimeError` |
+| `"openvino"` | `OpenVINO -> CPU` | Raises `RuntimeError` |
 | `"tensorrt"` or `"trt"` | `TensorRT -> CUDA -> CPU` | Raises `RuntimeError` |
 | `"gpu"` | Available GPU backends -> `CPU` | Raises `RuntimeError` if no GPU backend exists |
 | `"cpu"` | `CPU` | Forces CPU execution |
 
-You can also pass explicit ONNX Runtime provider names or `("ProviderName", options_dict)` tuples directly to `from_model()`.
+You can also pass explicit ONNX Runtime provider names or `("ProviderName", options_dict)` tuples directly to `Session(...)`.
 
-!!! tip "Choosing between `"cuda"`, `"tensorrt"`, and `"auto"`"
-    Use `"tensorrt"` (with `trt_cache_dir`) for heavy neural networks that gain significant speedups from TensorRT layer fusion. For pure CUDA execution or small helper subgraphs (such as preprocessing or depth unprojection), pass `"cuda"` directly so ONNX Runtime does not run TensorRT engine checks on `uint8` inputs at startup.
+!!! tip "Choosing between `"cuda"`, `"tensorrt"`, and `None`"
+    Use `"tensorrt"` (configured via `resolve_execution_providers()`) for heavy neural networks that gain significant speedups from TensorRT layer fusion. Leaving `providers=None` already prefers `"CUDAExecutionProvider"` ahead of `"TensorrtExecutionProvider"` so small helper subgraphs (such as preprocessing or depth unprojection) do not trigger slow TensorRT compilation checks on startup.
 
 ---
 
@@ -83,51 +84,49 @@ You can also pass explicit ONNX Runtime provider names or `("ProviderName", opti
 
 NVIDIA TensorRT optimizes ONNX graphs specifically for your exact GPU architecture by compiling a `.engine` binary. **Without saving it to disk, TensorRT recompiles from scratch every single time your process starts**, often taking 30 seconds to several minutes.
 
-Passing `trt_cache_dir` creates the cache folder automatically and saves compiled engines for fast reloads on subsequent launches:
+Configure TensorRT engine caching once with `resolve_execution_providers()` and pass the resulting provider list into `Session(...)`:
 
 ```python title="tensorrt_caching.py"
 from pathlib import Path
 import numpy as np
-from spatialhub.core import DeviceTensor, IOBindingRunner
-
-sample_input = DeviceTensor.from_numpy(
-    np.zeros((1, 3, 640, 640), dtype=np.float32),
-    memory_format="nchw",
+from spatialhub.core import (
+    DeviceTensor,
+    Session,
+    resolve_execution_providers,
 )
 
-with IOBindingRunner.from_model(
-    "weights/depth.onnx",
-    providers="tensorrt",
+sample_input = DeviceTensor(np.zeros((1, 3, 640, 640), dtype=np.float32))
+trt_providers = resolve_execution_providers(
+    "tensorrt",
     trt_cache_dir=Path(".cache/trt"),
     trt_fp16=True,
-) as runner:
-    # First launch compiles and caches in .cache/trt; later launches reload quickly
-    outputs = runner.run({"images": sample_input}, sync=True)
+)
+
+with Session("weights/depth.onnx", providers=trt_providers) as sess:
+    # Compiles and caches in .cache/trt on first launch; reloads quickly later
+    outputs = sess.run({"images": sample_input}, sync=True)
     depth_map = outputs["depth"].numpy()
 ```
 
 ### Half Precision
 
-When `trt_cache_dir` is set, `trt_fp16=True` is turned on by default. Running layers in 16-bit floating point (`FP16`) uses NVIDIA Tensor Cores, typically cutting latency and VRAM usage with negligible accuracy change for detection or classification backbones. Set `trt_fp16=False` if a precision-sensitive regression model shows degraded accuracy under `FP16`.
+When `trt_cache_dir` is set, `trt_fp16=True` is enabled by default. Running layers in 16-bit floating point (`FP16`) uses NVIDIA Tensor Cores, typically cutting latency and VRAM usage with negligible accuracy change for detection or classification backbones. Set `trt_fp16=False` if a precision-sensitive regression model shows degraded accuracy under `FP16`.
 
 ---
 
 ## Chaining
 
-Calling `runner.run(feed_dict)` accepts a `DeviceTensor`, a NumPy array, or an `OrtValue`, and returns a dictionary mapping each output name to a `DeviceTensor` allocated on `runner.device`:
+Calling `sess.run(feed_dict)` accepts a `DeviceTensor`, a NumPy array, or an `OrtValue`, and returns a dictionary mapping each output name to a `DeviceTensor` allocated on `sess.device`:
 
 ```python title="chain_two_models.py"
 import numpy as np
-from spatialhub.core import DeviceTensor, IOBindingRunner
+from spatialhub.core import DeviceTensor, Session
 
-frame = DeviceTensor.from_numpy(
-    np.zeros((1, 3, 640, 640), dtype=np.float32),
-    memory_format="nchw",
-)
+frame = DeviceTensor(np.zeros((1, 3, 640, 640), dtype=np.float32))
 
 with (
-    IOBindingRunner.from_model("weights/backbone.onnx", providers="cuda") as stage1,
-    IOBindingRunner.from_model("weights/head.onnx", providers="cuda") as stage2,
+    Session("weights/backbone.onnx", providers="cuda") as stage1,
+    Session("weights/head.onnx", providers="cuda") as stage2,
 ):
     # Stage 1 runs on GPU; output stays in GPU VRAM
     stage1_out = stage1.run({"images": frame}, sync=False)
@@ -150,7 +149,7 @@ When Python launches CUDA kernels, Python does **not** pause by default until th
 
 | Choice | What Python Does | Best Used When |
 | :--- | :--- | :--- |
-| `sync=False` *(default)* | Queues GPU work and returns immediately | Chaining one `IOBindingRunner` into another, or overlapping Python CPU work with GPU execution |
+| `sync=False` *(default)* | Queues GPU work and returns immediately | Chaining one `Session` into another, or overlapping Python CPU work with GPU execution |
 | `sync=True` | Calls `synchronize_outputs()` before returning | Measuring accurate stage timings (`time.perf_counter()`), or passing GPU memory to external non-ORT code |
 
 !!! note "Calling `.numpy()` always waits safely"
@@ -160,15 +159,15 @@ When Python launches CUDA kernels, Python does **not** pause by default until th
 
 ## Bound Outputs
 
-In a video loop, tearing down bindings or allocating fresh output tensors every frame adds overhead. `IOBindingRunner` supports two patterns:
+In a video loop, tearing down bindings or allocating fresh output tensors every frame adds overhead. `Session` supports two patterns:
 
-1. **Automatic binding reuse (`reuse_output_bindings=True`, default)**: When consecutive `run()` calls share matching input shapes, dtypes, and devices, `IOBindingRunner` keeps the existing output binding descriptors intact.
-2. **Writing into a fixed pre-allocated buffer (`bind_output(..., buffer=...)`)**: If output dimensions are fixed ahead of time, allocate one `DeviceTensor` once and bind it before the loop so ORT writes straight into your existing buffer:
+1. **Automatic binding reuse (`reuse_output_bindings=True`, default)**: When consecutive `run()` calls share matching input shapes, dtypes, and devices, `Session` keeps the existing output binding descriptors intact.
+2. **Writing into pre-allocated buffers (`run(..., out={...})`)**: If output dimensions are fixed ahead of time, allocate a `DeviceTensor` once and pass it in `out` so ORT writes straight into your existing buffer without re-binding when the same buffer object is reused:
 
 ```python title="preallocated_output.py"
 import numpy as np
 import onnxruntime as ort
-from spatialhub.core import DeviceTensor, IOBindingRunner
+from spatialhub.core import DeviceTensor, Session
 
 has_cuda = "CUDAExecutionProvider" in ort.get_available_providers()
 dev = "cuda" if has_cuda else "cpu"
@@ -178,48 +177,46 @@ preallocated = ort.OrtValue.ortvalue_from_shape_and_type(
     dev,
     0,
 )
-output_buffer = DeviceTensor.from_ortvalue(preallocated, device_id=0)
+output_buffer = DeviceTensor(preallocated, device_id=0)
 
 sample_input = np.zeros((1, 3, 224, 224), dtype=np.float32)
 
-with IOBindingRunner.from_model(
+with Session(
     "weights/embedder.onnx",
-    providers="cuda",
-) as runner:
-    runner.bind_output("embeddings", buffer=output_buffer)
+    providers="cuda" if has_cuda else "cpu",
+) as sess:
     # Writes straight into output_buffer without allocating a new tensor
-    runner.run({"images": sample_input}, sync=True)
+    sess.run({"images": sample_input}, out={"embeddings": output_buffer}, sync=True)
     result = output_buffer.numpy()
-    runner.clear_binding()
 ```
 
-User-bound buffers stay pinned across future `run()` calls until you call `runner.clear_binding()`. To ask ORT to copy a specific output back to CPU at the end of `run()`, pass `output_device="cpu"` to `run()` or `device="cpu"` to `bind_output()`.
+Passing a different buffer in `out`, or omitting `out` on a subsequent `run()`, updates the output bindings automatically for that call. To ask ORT to copy outputs back to host RAM at the end of `run()`, pass `output_device="cpu"`. On host-bound backends (`CPU`, `CoreML`, `OpenVINO`), calling `run()` without `out` or a non-CPU `output_device` uses `session.run()` directly without `IOBinding` setup overhead.
 
 ---
 
 ## Custom Operators
 
-`IOBindingRunner` works well when calling a model directly with named inputs (`{"images": frame}`). When you build a small, single-purpose GPU operation—such as scaling values, normalizing vectors, or reshaping coordinates—asking every caller to remember raw input and output keys (`"x"` and `"y"`) adds unnecessary noise.
+`Session` works well when calling a model directly with named inputs (`{"images": frame}`). When you build a small, single-purpose GPU operation—such as scaling values, normalizing vectors, or reshaping coordinates—asking every caller to remember raw input and output keys (`"x"` and `"y"`) adds unnecessary noise.
 
-Instead, you can wrap that small ONNX graph inside a Python class so callers simply write `op.run(tensor)`. **`GraphOp`** gives your class that shared foundation:
+Instead, you can subclass **`Session`** to wrap that small ONNX graph behind a domain-named `__call__` method so callers simply write `op(tensor)`:
 
-- **Initialization**: pass serialized ONNX graph bytes (`bytes`) and `providers` to `super().__init__(...)`, and `GraphOp` creates the internal runner (`self._runner`).
-- **Inspection**: callers can read `.device`, `.providers`, `.inputs`, and `.outputs` directly on your operator.
-- **Cleanup**: `.close()` and `with` blocks work the same way as `IOBindingRunner`.
+- **Initialization**: pass serialized ONNX graph bytes (`bytes`) and `providers` to `super().__init__(...)`, and execute via `self.run(...)`.
+- **Inspection**: callers can read `.device`, `.providers`, `.inputs`, `.outputs`, `.input()`, and `.output()` directly on your operator.
+- **Cleanup**: `.close()` and `with` blocks work the same way as `Session`.
 
-```python title="custom_graph_op.py"
+```python title="custom_session_op.py"
 from pathlib import Path
 import numpy as np
-from spatialhub.core import DeviceTensor, GraphOp, as_device_tensor
+from spatialhub.core import DeviceTensor, Session, as_device_tensor
 
 
-class ScaleOp(GraphOp):
-    """Wrap an ONNX scaling graph behind a simple run() method."""
+class ScaleOp(Session):
+    """Wrap an ONNX scaling graph behind a callable interface."""
 
     def __init__(self, graph_bytes: bytes, *, providers: str = "cuda") -> None:
         super().__init__(graph_bytes, providers=providers)
 
-    def run(
+    def __call__(
         self,
         values: DeviceTensor | np.ndarray,
         *,
@@ -228,7 +225,7 @@ class ScaleOp(GraphOp):
         tensor = as_device_tensor(values)
         if tensor.dtype != np.dtype(np.float32):
             raise TypeError(f"Expected float32 input, got {tensor.dtype}")
-        return self._runner.run({"x": tensor}, sync=sync)["y"]
+        return self.run({"x": tensor}, sync=sync)["y"]
 
 
 graph_bytes = Path("ops/scale.onnx").read_bytes()
@@ -236,10 +233,10 @@ sample = np.ones((2, 4), dtype=np.float32)
 
 with ScaleOp(graph_bytes, providers="cuda") as op:
     print("Device:", op.device, "| Inputs:", op.inputs)
-    scaled = op.run(sample, sync=True)
+    scaled = op(sample, sync=True)
 ```
 
-If an operator creates extra internal runners on demand for special input shapes, override `close()` to call `super().close()` and release those extra runners too.
+If an operator creates extra internal `Session` instances on demand for special input shapes, override `close()` to call `super().close()` and release those extra sessions too.
 
 ---
 

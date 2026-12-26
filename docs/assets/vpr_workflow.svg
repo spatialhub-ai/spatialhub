@@ -35,15 +35,15 @@
 
   <!-- Band 1: Top GPU row (Descriptor bank) -->
   <rect x="206" y="68" width="152" height="62" rx="6" fill="#1e293b" stroke="#6366f1"/>
-  <text x="282" y="93" text-anchor="middle" fill="#e0e7ff" font-size="12" font-weight="600">ImagePreprocessor</text>
+  <text x="282" y="93" text-anchor="middle" fill="#e0e7ff" font-size="12" font-weight="600">PreprocessImage</text>
   <text x="282" y="110" text-anchor="middle" fill="#94a3b8" font-size="10">letterbox 224x224</text>
 
   <rect x="384" y="68" width="144" height="62" rx="6" fill="#1e293b" stroke="#6366f1"/>
-  <text x="456" y="93" text-anchor="middle" fill="#e0e7ff" font-size="12" font-weight="600">IOBindingRunner</text>
+  <text x="456" y="93" text-anchor="middle" fill="#e0e7ff" font-size="12" font-weight="600">Session</text>
   <text x="456" y="110" text-anchor="middle" fill="#94a3b8" font-size="10">DINOv2 (CLS)</text>
 
   <rect x="554" y="68" width="112" height="62" rx="6" fill="#1e293b" stroke="#6366f1"/>
-  <text x="610" y="93" text-anchor="middle" fill="#e0e7ff" font-size="12" font-weight="600">L2Normalizer</text>
+  <text x="610" y="93" text-anchor="middle" fill="#e0e7ff" font-size="12" font-weight="600">L2Normalize</text>
   <text x="610" y="110" text-anchor="middle" fill="#94a3b8" font-size="10">fp32 unit vec</text>
 
   <rect x="688" y="68" width="82" height="62" rx="6" fill="#172554" stroke="#38bdf8"/>
@@ -61,11 +61,11 @@
 
   <!-- Band 1: Bottom GPU row (Matcher) -->
   <rect x="206" y="226" width="174" height="62" rx="6" fill="#1e293b" stroke="#6366f1"/>
-  <text x="293" y="251" text-anchor="middle" fill="#e0e7ff" font-size="12" font-weight="600">ImagePreprocessor</text>
+  <text x="293" y="251" text-anchor="middle" fill="#e0e7ff" font-size="12" font-weight="600">PreprocessImage</text>
   <text x="293" y="268" text-anchor="middle" fill="#94a3b8" font-size="10">1-ch gray, pad mult 32</text>
 
   <rect x="410" y="226" width="166" height="62" rx="6" fill="#1e293b" stroke="#6366f1"/>
-  <text x="493" y="251" text-anchor="middle" fill="#e0e7ff" font-size="12" font-weight="600">IOBindingRunner</text>
+  <text x="493" y="251" text-anchor="middle" fill="#e0e7ff" font-size="12" font-weight="600">Session</text>
   <text x="493" y="268" text-anchor="middle" fill="#94a3b8" font-size="10">EfficientLoFTR (pair)</text>
 
   <rect x="606" y="226" width="164" height="62" rx="6" fill="#172554" stroke="#38bdf8"/>
@@ -128,9 +128,9 @@
   <text x="105" y="466" text-anchor="middle" fill="#f1f5f9" font-size="11.5" font-weight="600">Query Depth</text>
   <text x="105" y="482" text-anchor="middle" fill="#94a3b8" font-size="9.5">aligned DepthMap</text>
 
-  <!-- Band 2: GPU DepthUnprojector -->
+  <!-- Band 2: GPU UnprojectDepth -->
   <rect x="228" y="384" width="198" height="108" rx="6" fill="#1e293b" stroke="#6366f1"/>
-  <text x="327" y="422" text-anchor="middle" fill="#e0e7ff" font-size="12.5" font-weight="600">DepthUnprojector</text>
+  <text x="327" y="422" text-anchor="middle" fill="#e0e7ff" font-size="12.5" font-weight="600">UnprojectDepth</text>
   <text x="327" y="442" text-anchor="middle" fill="#94a3b8" font-size="10">unprojects both DepthMaps</text>
   <text x="327" y="458" text-anchor="middle" fill="#94a3b8" font-size="10">(K_rgb, flatten=True)</text>
 

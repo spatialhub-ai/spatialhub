@@ -2,15 +2,14 @@
 
 from __future__ import annotations
 
-from pathlib import Path
 from typing import Any
 
 import numpy as np
 import onnxruntime as ort
 
-from .blocks.ops import cosine_similarity, l2_normalize, topk
+from .blocks.math import cosine_similarity, l2_normalize, topk
 from spatialhub.core.graph import GraphBuilder
-from spatialhub.core.runtime import GraphOp
+from spatialhub.core.session import Session
 from spatialhub.core.tensor import DeviceTensor, as_device_tensor
 
 
@@ -21,7 +20,7 @@ def _validate_2d_float(name: str, tensor: DeviceTensor, expected_dtype: np.dtype
         raise TypeError(f"Expected {name} dtype {expected_dtype}, got {tensor.dtype}")
 
 
-class L2Normalizer(GraphOp):
+class L2Normalize(Session):
     """Normalizes vectors along their last axis to unit L2 length on device."""
 
     def __init__(
@@ -32,10 +31,8 @@ class L2Normalizer(GraphOp):
         eps: float = 1e-6,
         providers: list[str | tuple[str, dict[str, Any]]] | tuple[str, dict[str, Any]] | str | None = None,
         session_options: ort.SessionOptions | None = None,
-        trt_cache_dir: str | Path | None = None,
-        trt_fp16: bool = True,
     ) -> None:
-        """Build an opset-17 ONNX L2-normalization subgraph bound through IOBindingRunner.
+        """Build an opset-17 ONNX L2-normalization subgraph.
 
         Args:
             ndim: Expected tensor rank (default: `2` for `(B, D)` vectors).
@@ -44,8 +41,6 @@ class L2Normalizer(GraphOp):
             eps: Lower clamp on L2 norm to guard against zero vectors (default: `1e-6`).
             providers: Execution provider specification forwarded to `resolve_execution_providers`.
             session_options: Optional custom ONNX Runtime SessionOptions.
-            trt_cache_dir: Optional TensorRT engine cache directory.
-            trt_fp16: Enable FP16 when TensorRT caching is configured.
         """
         if ndim <= 0:
             raise ValueError(f"ndim must be positive, got {ndim}")
@@ -67,11 +62,9 @@ class L2Normalizer(GraphOp):
             gb.build({"normalized": out}),
             providers=providers,
             session_options=session_options,
-            trt_cache_dir=trt_cache_dir,
-            trt_fp16=trt_fp16,
         )
 
-    def run(
+    def __call__(
         self,
         vectors: DeviceTensor | np.ndarray,
         *,
@@ -94,26 +87,20 @@ class L2Normalizer(GraphOp):
         if dt.dtype != self._input_dtype:
             raise TypeError(f"Expected dtype {self._input_dtype}, got {dt.dtype}")
 
-        # Write directly into caller-provided pre-allocated buffer when given (avoids extra copy)
         if out is not None:
             if out.shape != dt.shape:
                 raise ValueError(f"Expected out shape {dt.shape}, got {out.shape}")
             if out.dtype != np.dtype(np.float32):
                 raise TypeError(f"Expected out dtype float32, got {out.dtype}")
-            self._runner.bind_output("normalized", buffer=out)
-            try:
-                self._runner.run({"vectors": dt}, sync=sync)
-            finally:
-                self._runner.clear_binding()
-            return out
+            return self.run({"vectors": dt}, out={"normalized": out}, sync=sync)["normalized"]
 
-        return self._runner.run({"vectors": dt}, sync=sync)["normalized"]
+        return self.run({"vectors": dt}, sync=sync)["normalized"]
 
 
-class CosineSimilarity(GraphOp):
+class CosineSimilarity(Session):
     """Computes pairwise dot-product / cosine similarity matrices on device.
 
-    Expects L2-normalized `(Q, D)` and `(N, D)` float32 matrices; use `L2Normalizer`
+    Expects L2-normalized `(Q, D)` and `(N, D)` float32 matrices; use `L2Normalize`
     once when populating a descriptor bank to avoid redundant norms per query.
     """
 
@@ -122,16 +109,12 @@ class CosineSimilarity(GraphOp):
         *,
         providers: list[str | tuple[str, dict[str, Any]]] | tuple[str, dict[str, Any]] | str | None = None,
         session_options: ort.SessionOptions | None = None,
-        trt_cache_dir: str | Path | None = None,
-        trt_fp16: bool = True,
     ) -> None:
-        """Build an opset-17 ONNX matrix-similarity subgraph bound through IOBindingRunner.
+        """Build an opset-17 ONNX matrix-similarity subgraph.
 
         Args:
             providers: Execution provider specification forwarded to `resolve_execution_providers`.
             session_options: Optional custom ONNX Runtime SessionOptions.
-            trt_cache_dir: Optional TensorRT engine cache directory.
-            trt_fp16: Enable FP16 when TensorRT caching is configured.
         """
         # Assemble pairwise dot-product matrix graph: (Q, D) @ (N, D)^T -> (Q, N)
         gb = GraphBuilder("gpu_cosine_similarity")
@@ -142,11 +125,9 @@ class CosineSimilarity(GraphOp):
             gb.build({"similarity": sim}),
             providers=providers,
             session_options=session_options,
-            trt_cache_dir=trt_cache_dir,
-            trt_fp16=trt_fp16,
         )
 
-    def run(
+    def __call__(
         self,
         queries: DeviceTensor | np.ndarray,
         database: DeviceTensor | np.ndarray,
@@ -169,10 +150,10 @@ class CosineSimilarity(GraphOp):
         _validate_2d_float("database", db_dt, np.dtype(np.float32))
         if q_dt.shape[1] != db_dt.shape[1]:
             raise ValueError(f"Descriptor dim mismatch: queries={q_dt.shape[1]}, database={db_dt.shape[1]}")
-        return self._runner.run({"queries": q_dt, "database": db_dt}, sync=sync)["similarity"]
+        return self.run({"queries": q_dt, "database": db_dt}, sync=sync)["similarity"]
 
 
-class TopK(GraphOp):
+class TopK(Session):
     """Selects top-`K` values and indices along the last axis on device."""
 
     def __init__(
@@ -183,10 +164,8 @@ class TopK(GraphOp):
         sorted: bool = True,
         providers: list[str | tuple[str, dict[str, Any]]] | tuple[str, dict[str, Any]] | str | None = None,
         session_options: ort.SessionOptions | None = None,
-        trt_cache_dir: str | Path | None = None,
-        trt_fp16: bool = True,
     ) -> None:
-        """Build an opset-17 ONNX TopK subgraph bound through IOBindingRunner.
+        """Build an opset-17 ONNX TopK subgraph.
 
         Args:
             ndim: Expected input tensor rank (default: `2` for `(Q, N)` score matrices).
@@ -194,8 +173,6 @@ class TopK(GraphOp):
             sorted: If True, returns elements sorted along the last axis (default: True).
             providers: Execution provider specification forwarded to `resolve_execution_providers`.
             session_options: Optional custom ONNX Runtime SessionOptions.
-            trt_cache_dir: Optional TensorRT engine cache directory.
-            trt_fp16: Enable FP16 when TensorRT caching is configured.
         """
         if ndim <= 0:
             raise ValueError(f"ndim must be positive, got {ndim}")
@@ -213,11 +190,9 @@ class TopK(GraphOp):
             gb.build({"scores": scores, "indices": indices}),
             providers=providers,
             session_options=session_options,
-            trt_cache_dir=trt_cache_dir,
-            trt_fp16=trt_fp16,
         )
 
-    def run(
+    def __call__(
         self,
         values: DeviceTensor | np.ndarray,
         k: int,
@@ -239,7 +214,7 @@ class TopK(GraphOp):
             raise ValueError(f"Expected {self._ndim}D tensor, got shape {dt.shape}")
         if dt.dtype != np.dtype(np.float32):
             raise TypeError(f"Expected dtype float32, got {dt.dtype}")
-        if k <= 0:
+        if int(k) <= 0:
             raise ValueError(f"k must be positive, got {k}")
         if dt.shape[-1] == 0:
             raise ValueError("values last dimension cannot be empty for TopK")
@@ -249,7 +224,7 @@ class TopK(GraphOp):
         reuse = k_clamped == self._last_k
         self._last_k = k_clamped
 
-        outputs = self._runner.run(
+        outputs = self.run(
             {"values": dt, "k": np.array([k_clamped], dtype=np.int64)},
             sync=sync,
             reuse_output_bindings=reuse,
@@ -258,7 +233,7 @@ class TopK(GraphOp):
 
 
 __all__ = [
-    "L2Normalizer",
+    "L2Normalize",
     "CosineSimilarity",
-    "TopK"
+    "TopK",
 ]

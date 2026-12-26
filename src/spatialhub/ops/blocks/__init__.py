@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from .geometry import normalized_ray_grid, unproject_depth
 from .image import convert_color, letterbox, normalize, pad_to_multiple, resize
-from .ops import cosine_similarity, l2_normalize, topk
+from .math import cosine_similarity, l2_normalize, topk
 from .roi import roi_align, roi_grid_sample
 from .tensor import cast, cast_clamped, transpose
 

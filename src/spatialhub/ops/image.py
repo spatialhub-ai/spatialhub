@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from pathlib import Path
 from typing import Any, Literal
 
 import numpy as np
@@ -10,11 +9,11 @@ import onnxruntime as ort
 
 from . import blocks
 from spatialhub.core.graph import GraphBuilder
-from spatialhub.core.runtime import GraphOp
+from spatialhub.core.session import Session
 from spatialhub.core.tensor import DeviceTensor, as_device_tensor
 
 
-class ImagePreprocessor(GraphOp):
+class PreprocessImage(Session):
     """Converts HWC/NHWC uint8 or float frames to normalized NCHW float16/float32 on GPU."""
 
     def __init__(
@@ -32,10 +31,8 @@ class ImagePreprocessor(GraphOp):
         output_dtype: np.dtype | type = np.float32,
         providers: list[str | tuple[str, dict[str, Any]]] | tuple[str, dict[str, Any]] | str | None = None,
         session_options: ort.SessionOptions | None = None,
-        trt_cache_dir: str | Path | None = None,
-        trt_fp16: bool = True,
     ) -> None:
-        """Build an in-memory ONNX preprocessing subgraph bound through IOBindingRunner.
+        """Build an in-memory ONNX preprocessing subgraph.
 
         Args:
             channels: Expected channel count in the input frame (default: 3).
@@ -55,8 +52,6 @@ class ImagePreprocessor(GraphOp):
             output_dtype: Output element dtype (`np.float32` or `np.float16`).
             providers: Execution provider specification forwarded to `resolve_execution_providers`.
             session_options: Optional custom ONNX Runtime SessionOptions.
-            trt_cache_dir: Optional TensorRT engine cache directory.
-            trt_fp16: Enable FP16 when TensorRT caching is configured.
         """
         # Validate channel count, resize options, and per-channel normalization vectors
         if channels <= 0:
@@ -115,11 +110,9 @@ class ImagePreprocessor(GraphOp):
             gb.build({"image_nchw": cur}),
             providers=providers,
             session_options=session_options,
-            trt_cache_dir=trt_cache_dir,
-            trt_fp16=trt_fp16,
         )
 
-    def run(
+    def __call__(
         self,
         image: DeviceTensor | np.ndarray,
         *,
@@ -145,9 +138,9 @@ class ImagePreprocessor(GraphOp):
         if dt.dtype != self._input_dtype:
             raise TypeError(f"Expected dtype {self._input_dtype}, got {dt.dtype}")
 
-        return self._runner.run({"image_nhwc": dt}, sync=sync)["image_nchw"]
+        return self.run({"image_nhwc": dt}, sync=sync)["image_nchw"]
 
 
 __all__ = [
-    "ImagePreprocessor",
+    "PreprocessImage",
 ]

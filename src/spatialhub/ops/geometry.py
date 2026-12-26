@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from pathlib import Path
 from typing import Any
 
 import numpy as np
@@ -10,11 +9,11 @@ import onnxruntime as ort
 
 from .blocks.geometry import unproject_depth
 from spatialhub.core.graph import GraphBuilder
-from spatialhub.core.runtime import GraphOp
+from spatialhub.core.session import Session
 from spatialhub.core.tensor import DeviceTensor, as_device_tensor
 
 
-class DepthUnprojector(GraphOp):
+class UnprojectDepth(Session):
     """Unprojects `(N, 1, H, W)` / `(N, H, W)` / `(H, W)` depth maps to 3D points on GPU."""
 
     def __init__(
@@ -29,10 +28,8 @@ class DepthUnprojector(GraphOp):
         input_dtype: np.dtype | type = np.float32,
         providers: list[str | tuple[str, dict[str, Any]]] | tuple[str, dict[str, Any]] | str | None = None,
         session_options: ort.SessionOptions | None = None,
-        trt_cache_dir: str | Path | None = None,
-        trt_fp16: bool = True,
     ) -> None:
-        """Build an in-memory ONNX depth-unprojection subgraph bound through IOBindingRunner.
+        """Build an in-memory ONNX depth-unprojection subgraph.
 
         Args:
             height: Depth map height in pixels.
@@ -44,8 +41,6 @@ class DepthUnprojector(GraphOp):
             input_dtype: Expected input depth dtype (`np.float32` or `np.float16`).
             providers: Execution provider specification forwarded to `resolve_execution_providers`.
             session_options: Optional custom ONNX Runtime SessionOptions.
-            trt_cache_dir: Optional TensorRT engine cache directory.
-            trt_fp16: Enable FP16 when TensorRT caching is configured.
         """
         # Validate static positive dimensions and supported floating-point input dtype
         if height <= 0 or width <= 0:
@@ -75,11 +70,9 @@ class DepthUnprojector(GraphOp):
             gb.build(out),
             providers=providers,
             session_options=session_options,
-            trt_cache_dir=trt_cache_dir,
-            trt_fp16=trt_fp16,
         )
 
-    def run(
+    def __call__(
         self,
         depth: DeviceTensor | np.ndarray,
         *,
@@ -114,9 +107,9 @@ class DepthUnprojector(GraphOp):
         else:
             raise ValueError(f"Expected 2D, 3D, or 4D depth tensor, got shape {dt.shape}")
 
-        return self._runner.run({"depth_n1hw": dt}, sync=sync)[self._output_name]
+        return self.run({"depth_n1hw": dt}, sync=sync)[self._output_name]
 
 
 __all__ = [
-    "DepthUnprojector",
+    "UnprojectDepth",
 ]

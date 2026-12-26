@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from pathlib import Path
 from typing import Any
 
 import numpy as np
@@ -10,11 +9,11 @@ import onnxruntime as ort
 
 from . import blocks
 from spatialhub.core.graph import GraphBuilder
-from spatialhub.core.runtime import GraphOp, IOBindingRunner
+from spatialhub.core.session import Session
 from spatialhub.core.tensor import DeviceTensor, as_device_tensor
 
 
-class RoiBatcher(GraphOp):
+class ExtractRois(Session):
     """Extracts and resizes K bounding-box ROIs (with optional masks) from an NCHW tensor on GPU."""
 
     def __init__(
@@ -30,8 +29,6 @@ class RoiBatcher(GraphOp):
         std: tuple[float, ...] | None = None,
         providers: list[str | tuple[str, dict[str, Any]]] | tuple[str, dict[str, Any]] | str | None = None,
         session_options: ort.SessionOptions | None = None,
-        trt_cache_dir: str | Path | None = None,
-        trt_fp16: bool = True,
     ) -> None:
         """Build an in-memory RoiAlign (+ optional mask & renormalization) ONNX subgraph.
 
@@ -46,8 +43,6 @@ class RoiBatcher(GraphOp):
             std: Optional per-channel std dividing centered ROI outputs.
             providers: Execution provider specification forwarded to `resolve_execution_providers`.
             session_options: Optional custom ONNX Runtime SessionOptions.
-            trt_cache_dir: Optional TensorRT engine cache directory.
-            trt_fp16: Enable FP16 when TensorRT caching is configured.
         """
         # Validate target ROI size, channel count, and floating-point dtype
         out_h, out_w = int(output_hw[0]), int(output_hw[1])
@@ -68,8 +63,6 @@ class RoiBatcher(GraphOp):
         self._mask_threshold = float(mask_threshold)
         self._providers = providers
         self._session_options = session_options
-        self._trt_cache_dir = trt_cache_dir
-        self._trt_fp16 = trt_fp16
 
         # Validate optional per-channel ROI mean and standard deviation
         self._mean_vals: tuple[float, ...] | None = None
@@ -90,15 +83,13 @@ class RoiBatcher(GraphOp):
             model_bytes,
             providers=providers,
             session_options=session_options,
-            trt_cache_dir=trt_cache_dir,
-            trt_fp16=trt_fp16,
         )
-        # Lazy runners for masked RoiAlign and single-frame GridSample variants
-        self._mask_runner: IOBindingRunner | None = None
+        # Lazy sessions for masked RoiAlign and single-frame GridSample variants
+        self._mask_session: Session | None = None
         self._mask_output_name: str = out_name
-        self._gs_runner: IOBindingRunner | None = None
+        self._gs_session: Session | None = None
         self._gs_output_name: str = out_name
-        self._gs_mask_runner: IOBindingRunner | None = None
+        self._gs_mask_session: Session | None = None
         self._gs_mask_output_name: str = out_name
 
     def _build_gridsample_subgraph(self, *, with_masks: bool) -> tuple[bytes, str]:
@@ -145,7 +136,7 @@ class RoiBatcher(GraphOp):
         )
         return gb.build(out), out.name
 
-    def run(
+    def __call__(
         self,
         image_nchw: DeviceTensor | np.ndarray,
         boxes_xyxy: DeviceTensor | np.ndarray,
@@ -215,32 +206,28 @@ class RoiBatcher(GraphOp):
                 dtype=self._dtype,
             )
             if mask_dt is None:
-                if self._gs_runner is None:
+                if self._gs_session is None:
                     gs_bytes, gs_out = self._build_gridsample_subgraph(with_masks=False)
                     self._gs_output_name = gs_out
-                    self._gs_runner = IOBindingRunner.from_bytes(
-                        model_bytes=gs_bytes,
+                    self._gs_session = Session(
+                        gs_bytes,
                         providers=self._providers,
                         session_options=self._session_options,
-                        trt_cache_dir=self._trt_cache_dir,
-                        trt_fp16=self._trt_fp16,
                     )
-                return self._gs_runner.run(
+                return self._gs_session.run(
                     {"image_nchw": img_dt, "rois": boxes_dt, "inv_wh": inv_wh},
                     sync=sync,
                 )[self._gs_output_name]
 
-            if self._gs_mask_runner is None:
+            if self._gs_mask_session is None:
                 gsm_bytes, gsm_out = self._build_gridsample_subgraph(with_masks=True)
                 self._gs_mask_output_name = gsm_out
-                self._gs_mask_runner = IOBindingRunner.from_bytes(
-                    model_bytes=gsm_bytes,
+                self._gs_mask_session = Session(
+                    gsm_bytes,
                     providers=self._providers,
                     session_options=self._session_options,
-                    trt_cache_dir=self._trt_cache_dir,
-                    trt_fp16=self._trt_fp16,
                 )
-            return self._gs_mask_runner.run(
+            return self._gs_mask_session.run(
                 {"image_nchw": img_dt, "rois": boxes_dt, "inv_wh": inv_wh, "masks": mask_dt},
                 sync=sync,
             )[self._gs_mask_output_name]
@@ -259,7 +246,7 @@ class RoiBatcher(GraphOp):
                     raise TypeError(f"Expected batch_indices dtype int64, got {bidx_dt.dtype}")
 
         if mask_dt is None:
-            return self._runner.run(
+            return self.run(
                 {"image_nchw": img_dt, "rois": boxes_dt, "batch_indices": bidx_dt},
                 sync=sync,
             )[self._output_name]
@@ -270,19 +257,17 @@ class RoiBatcher(GraphOp):
             else:
                 raise TypeError(f"Expected masks dtype {self._dtype}, got {mask_dt.dtype}")
 
-        if self._mask_runner is None:
+        if self._mask_session is None:
             mask_bytes, mask_out_name = self._build_subgraph(with_masks=True)
             self._mask_output_name = mask_out_name
-            self._mask_runner = IOBindingRunner.from_bytes(
-                model_bytes=mask_bytes,
+            self._mask_session = Session(
+                mask_bytes,
                 providers=self._providers,
                 session_options=self._session_options,
-                trt_cache_dir=self._trt_cache_dir,
-                trt_fp16=self._trt_fp16,
             )
 
         mask_bidx_dt = DeviceTensor(np.arange(num_rois, dtype=np.int64))
-        return self._mask_runner.run(
+        return self._mask_session.run(
             {
                 "image_nchw": img_dt,
                 "rois": boxes_dt,
@@ -294,19 +279,19 @@ class RoiBatcher(GraphOp):
         )[self._mask_output_name]
 
     def close(self) -> None:
-        """Release the primary and secondary `IOBindingRunner` instances."""
+        """Release the primary and secondary inference sessions."""
         super().close()
-        if self._mask_runner is not None:
-            self._mask_runner.close()
-            self._mask_runner = None
-        if self._gs_runner is not None:
-            self._gs_runner.close()
-            self._gs_runner = None
-        if self._gs_mask_runner is not None:
-            self._gs_mask_runner.close()
-            self._gs_mask_runner = None
+        if self._mask_session is not None:
+            self._mask_session.close()
+            self._mask_session = None
+        if self._gs_session is not None:
+            self._gs_session.close()
+            self._gs_session = None
+        if self._gs_mask_session is not None:
+            self._gs_mask_session.close()
+            self._gs_mask_session = None
 
 
 __all__ = [
-    "RoiBatcher",
+    "ExtractRois",
 ]

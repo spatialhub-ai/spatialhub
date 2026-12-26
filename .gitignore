@@ -17,6 +17,7 @@ self.md
 
 # MKdocs build output
 site/
+.site_check/
 
 .cache/
 .profile/

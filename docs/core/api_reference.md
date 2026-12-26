@@ -11,11 +11,6 @@ Complete symbol reference for `spatialhub.core`.
       show_root_heading: true
       show_source: false
 
-::: spatialhub.core.tensor.MemoryFormat
-    options:
-      show_root_heading: true
-      show_source: false
-
 ::: spatialhub.core.tensor.as_device_tensor
     options:
       show_root_heading: true
@@ -79,6 +74,11 @@ Complete symbol reference for `spatialhub.core`.
 ## Interop
 
 ::: spatialhub.core.cuda_gl.CudaGLBuffer
+    options:
+      show_root_heading: true
+      show_source: false
+
+::: spatialhub.core.cuda_gl.CudaGLTensor
     options:
       show_root_heading: true
       show_source: false

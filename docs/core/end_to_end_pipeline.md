@@ -75,8 +75,7 @@ Do all slow setup work **once** before frames arrive: check OpenGL compatibility
     )
     roi_batcher = RoiBatcher(output_hw=(224, 224), providers="cuda")
     embedding_pool = TensorPool(
-        max_batch=32,
-        sample_shape=(256,),
+        (32, 256),
         dtype=np.float32,
         device="cuda",
     )

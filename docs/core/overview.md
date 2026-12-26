@@ -61,7 +61,7 @@ Choosing between plain ONNX Runtime, raw ORT `IOBinding`, PyTorch, and `spatialh
 | **Deployment footprint** | Small (`onnxruntime-gpu` + NumPy) | Small (`onnxruntime-gpu` + NumPy) | Large (multi-GB `torch` + CUDA wheels) | Small (`onnxruntime-gpu` + NumPy) |
 | **Zero-copy slicing (`tensor[:K]`)** | N/A (CPU NumPy only) | No (`OrtValue` lacks Python slice syntax) | **Yes** (native views & strides) | **Yes** (axis-0 `DeviceTensor` views) |
 | **GPU `uint8` prep & ROI crops** | Usually CPU OpenCV/NumPy | Write & export custom ONNX nodes | **Yes** (`torchvision`, `grid_sample`) | Built-in ONNX GPU subgraphs |
-| **Variable-batch buffer reuse** | Re-allocates per shape change | Manual pre-allocation & rebinding | Built-in CUDA caching allocator | Fixed-capacity `TensorPool` & buckets |
+| **Variable-batch buffer reuse** | Re-allocates per shape change | Manual pre-allocation & rebinding | Built-in CUDA caching allocator | Fixed-capacity `TensorPool` |
 | **2D resize, crop & $K$ tracking** | Manual math | Manual math | Manual math | Built-in (`Transform2D`) |
 | **GPU depth unprojection** | Manual CPU or custom ONNX | Write & export custom ONNX nodes | Easy in PyTorch (`meshgrid * Z`) | Built-in ONNX subgraph (`DepthUnprojector`) |
 | **OpenGL Buffer/Texture sharing** | Manual `ctypes` or CPU write | Manual `ctypes` or CPU write | Manual `ctypes` or CPU write | Built-in `ctypes` interop (`write_gl_buffer` falls back to CPU; textures require CUDA interop) |
@@ -85,7 +85,7 @@ Treat `spatialhub.core` as independent helpers rather than an all-or-nothing arc
 | :--- | :--- | :--- |
 | Reducing raw `IOBinding` + pointer boilerplate | `DeviceTensor`, `IOBindingRunner` | Inference binding & TensorRT cache only; you supply math/tracking |
 | `4x` CPU float upload & `K`-box crop loops | `ImagePreprocessor`, `RoiBatcher` | Standard resize/letterbox/pad/normalize and RoiAlign |
-| Latency spikes when object counts vary (`K`) | `TensorPool` | Leading-axis batch pre-allocation & TensorRT buckets |
+| Latency spikes when object counts vary (`K`) | `TensorPool` | Leading-axis batch pre-allocation |
 | Pixel & camera $K$ drift across resizes/crops | `Transform2D` | Axis-aligned 2D scale/offset only (no lens distortion or 3D poses) |
 | Slow CPU `meshgrid` depth-to-XYZ conversion | `DepthUnprojector` | Pinhole camera-frame unprojection (no smoothing, ICP, or fusion) |
 | Slow CPU read/write to `moderngl` viewer | `CudaGLBuffer`, `CudaGLTexture` | Optional NVIDIA CUDA-GL sharing with automatic CPU fallback |
@@ -99,7 +99,7 @@ Each chapter focuses on one concrete problem and introduces only concepts explai
 1. **[Keeping Data on the GPU](device_tensor.md)** — Wrapping NumPy arrays, `OrtValue`s, and CUDA pointers behind one handle (`DeviceTensor`).
 2. **[Running Models Without CPU Copies](iobinding_runner.md)** — Simplifying ORT `IOBinding`, TensorRT caching, chaining, and GPU sync (`IOBindingRunner`).
 3. **[GPU Image Prep & Object Crops](preprocessing_and_rois.md)** — Uploading `uint8` frames once and cropping detected boxes on GPU (`ImagePreprocessor`, `RoiBatcher`).
-4. **[Handling Changing Object Counts](tensor_pool.md)** — Pre-allocating reusable GPU batch slots and TensorRT buckets (`TensorPool`).
+4. **[Handling Changing Object Counts](tensor_pool.md)** — Pre-allocating reusable GPU batch slots (`TensorPool`).
 5. **[Tracking Coordinates & Calibration](spatial_transform.md)** — Mapping boxes, points, and camera intrinsics ($K$) across resizes and crops (`Transform2D`).
 6. **[Converting Depth to 3D Points](depth_unprojection.md)** — Pinhole unprojection on GPU (`DepthUnprojector`).
 7. **[OpenGL Interop](cuda_gl_interop.md)** — Sharing buffers and textures directly with `moderngl` (`CudaGLBuffer`, `CudaGLTexture`).

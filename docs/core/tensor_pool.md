@@ -24,11 +24,11 @@ import numpy as np
 import onnxruntime as ort
 from spatialhub.core import TensorPool
 
-dev = "cuda" if "CUDAExecutionProvider" in ort.get_available_providers() else "cpu"
+has_cuda = "CUDAExecutionProvider" in ort.get_available_providers()
+dev = "cuda" if has_cuda else "cpu"
 
 with TensorPool(
-    max_batch=32,
-    sample_shape=(3, 224, 224),
+    (32, 3, 224, 224),
     dtype=np.float32,
     device=dev,
 ) as pool:
@@ -61,8 +61,7 @@ from spatialhub.core import IOBindingRunner, TensorPool
 if "CUDAExecutionProvider" in ort.get_available_providers():
     with (
         TensorPool(
-            max_batch=32,
-            sample_shape=(256,),
+            (32, 256),
             dtype=np.float32,
             device="cuda",
         ) as out_pool,
@@ -81,41 +80,17 @@ if "CUDAExecutionProvider" in ort.get_available_providers():
             embeddings = out_view.numpy()
 ```
 
-When the next frame has a different object count—say `2` instead of `5`—simply call `out_view = out_pool.acquire(2)` and `embedder.bind_output("embeddings", buffer=out_view)` before running. (Note: sliced output buffer binding applies to `"cuda"` buffers.)
+When the next frame has a different object count—say `2` instead of `5`—simply call `out_view = out_pool.acquire(2)` and `embedder.bind_output("embeddings", buffer=out_view)` before running.
 
 ---
 
-## Dynamic Buckets
+## Supported Devices
 
-NVIDIA TensorRT runs fastest when dynamic batch sizes match a small menu of pre-compiled sizes—called **buckets**, such as `(1, 4, 8, 16, 32)`—instead of arbitrary counts like `5`, `13`, or `19`.
+`TensorPool` accepts only `device="cpu"` or `device="cuda"`. Because `pool.acquire(count)` creates a smaller leading-axis slice (`self._backing[:count]`) whose shape differs from the full allocated `OrtValue`, `view.ort_value` becomes `None`:
 
-Passing `buckets=(1, 4, 8, 16, 32)` lets `pool.acquire_bucketed(count)` round `count` up to the next bucket (`5 -> 8`) and return `(bucket_view, valid_count)`—leaving rows `[5:8]` padded as shown in the lower section of the diagram above:
-
-```python title="tensorrt_buckets.py"
-import numpy as np
-import onnxruntime as ort
-from spatialhub.core import TensorPool
-
-dev = "cuda" if "CUDAExecutionProvider" in ort.get_available_providers() else "cpu"
-
-with TensorPool(
-    max_batch=32,
-    sample_shape=(3, 224, 224),
-    dtype=np.float32,
-    device=dev,
-    buckets=(1, 4, 8, 16, 32),
-) as pool:
-    # 5 objects round up to bucket 8
-    bucket_view, valid_count = pool.acquire_bucketed(count=5)
-    if bucket_view is not None:
-        print("Bucket shape:", bucket_view.shape, "| Real items:", valid_count)
-        # Keep only outputs[:valid_count] after inference!
-
-    empty_view, empty_count = pool.acquire_bucketed(count=0)
-```
-
-!!! danger "Always slice `outputs[:valid_count]` after running a bucket"
-    When `acquire_bucketed(5)` hands back an 8-row view, slots `[5:8]` contain leftover numbers from previous frames or uninitialized memory. If you pre-bind an output pool, bind length `8` (`out_pool.acquire(len(bucket_view))`), and always slice `outputs[:valid_count]` before reading or aggregating results.
+- **On `"cuda"`:** The slice exposes a linear CUDA virtual address (`data_ptr() + offset`), so ONNX Runtime can bind sub-ranges of the pool directly in VRAM.
+- **On `"cpu"`:** The backing buffer wraps host NumPy memory, so `pool.acquire(count)` returns a standard zero-copy NumPy slice (`pool[:count]`) without reallocating host memory every frame.
+- **On DirectML, CoreML, or OpenVINO:** DirectML returns opaque D3D12 resource handles rather than linear virtual pointers, and CoreML / OpenVINO manage internal device buffers without raw sub-buffer pointer binding. Pass `device="cpu"` to `TensorPool` on those machines even when inference runs on the hardware accelerator.
 
 ---
 

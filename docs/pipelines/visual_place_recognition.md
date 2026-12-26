@@ -145,12 +145,10 @@ capacity = (
 )
 
 with TensorPool(
-    max_batch=capacity,
-    sample_shape=(embed_dim,),
+    (capacity, embed_dim),
     dtype=np.float32,
     device=descriptor_model.device,
     device_id=descriptor_model.device_id,
-    memory_format="generic",
 ) as bank_pool:
     bank_buffer = bank_pool.acquire(capacity)
     for start in range(0, total_frames, step):

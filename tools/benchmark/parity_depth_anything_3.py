@@ -67,7 +67,7 @@ if str(DA3_UPSTREAM_DIR) not in sys.path:
 
 from depth_anything_3.api import DepthAnything3
 from depth_anything_3.model.da3 import NestedDepthAnything3Net
-from spatialhub.core.runtime import resolve_model_path
+from spatialhub.core.loader import resolve_model_path
 from spatialhub.models.depth_anything_3.adapter import DepthAnything3Adapter
 from spatialhub.models.depth_anything_3.utils import align_poses_umeyama
 from utils import compute_rotation_geodesic_degrees, get_available_ort_providers

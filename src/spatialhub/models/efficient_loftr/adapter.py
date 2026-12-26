@@ -7,7 +7,8 @@ from typing import Any
 import cv2
 import numpy as np
 
-from spatialhub.core.runtime import IOBindingRunner
+from spatialhub.core.loader import resolve_model_path
+from spatialhub.core.session import Session
 from spatialhub.core.tensor import DeviceTensor, as_numpy
 from spatialhub.structures import KeypointMatches
 from spatialhub.utils import load_image, to_color, validate_array
@@ -73,10 +74,13 @@ class EfficientLoFTRAdapter:
             filename = None
             repo_id = "SpatialHub/efficient-loftr-onnx"
 
-        self.runner: IOBindingRunner | None = IOBindingRunner.from_model(
+        resolved_path = resolve_model_path(
             model_path=model_path,
             repo_id=repo_id,
             filename=filename,
+        )
+        self.runner: Session | None = Session(
+            resolved_path,
             providers=providers,
         )
 

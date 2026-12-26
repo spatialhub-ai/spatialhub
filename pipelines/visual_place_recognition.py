@@ -15,16 +15,16 @@ import trimesh
 
 from spatialhub.core import (
     DeviceTensor,
-    IOBindingRunner,
+    Session,
     TensorPool,
     Transform2D,
 )
-from spatialhub.graphops import (
+from spatialhub.ops import (
     CosineSimilarity,
-    DepthUnprojector,
-    ImagePreprocessor,
-    L2Normalizer,
+    L2Normalize,
+    PreprocessImage,
     TopK,
+    UnprojectDepth,
 )
 from spatialhub.structures import (
     CameraIntrinsics,
@@ -222,9 +222,9 @@ def load_aligned_depth(depth_path: Path, calibration: CameraCalibration) -> Dept
 
 def encode_database(
     records: list[FrameRecord],
-    descriptor_model: IOBindingRunner,
-    preprocessor: ImagePreprocessor,
-    normalizer: L2Normalizer,
+    descriptor_model: Session,
+    preprocessor: PreprocessImage,
+    normalizer: L2Normalize,
     batch_size: int = 16,
 ) -> FeatureEmbedding:
     """Extract L2-normalized descriptors directly into a pre-allocated GPU `TensorPool` bank."""
@@ -261,17 +261,17 @@ def encode_database(
             write_count = static_batch if static_batch is not None else actual_count
 
             # Preprocess the batch of images on GPU, run the descriptor model, and L2-normalize the resulting descriptors into the database embedding bank
-            batch_tensor = preprocessor.run(np.stack(images, axis=0), sync=False)
+            batch_tensor = preprocessor(np.stack(images, axis=0), sync=False)
             descriptors = descriptor_model.run({input_spec.name: batch_tensor}, sync=False)[output_spec.name]
-            normalizer.run(descriptors, out=bank_buffer[start : start + write_count], sync=False)
+            normalizer(descriptors, out=bank_buffer[start : start + write_count], sync=False)
 
         # Slice retains its own OrtValue reference after the pool releases its backing handle
         return FeatureEmbedding(features=bank_buffer[:total_frames], embedding_type="global", l2_normalized=True)
 
 
 def match_pair(
-    matcher_model: IOBindingRunner,
-    preprocessor: ImagePreprocessor,
+    matcher_model: Session,
+    preprocessor: PreprocessImage,
     database_image: np.ndarray,
     query_image: np.ndarray,
     frame_transform: Transform2D | None = None,
@@ -281,8 +281,8 @@ def match_pair(
     query_gray = to_color(query_image, "GRAY")[..., None]
     height, width = database_gray.shape[:2]
 
-    # Batch both frames so ImagePreprocessor returns distinct slices of one GPU buffer
-    pair_batch = preprocessor.run(np.stack([database_gray, query_gray], axis=0), sync=False)
+    # Batch both frames so PreprocessImage returns distinct slices of one GPU buffer
+    pair_batch = preprocessor(np.stack([database_gray, query_gray], axis=0), sync=False)
     database_tensor, query_tensor = pair_batch[0:1], pair_batch[1:2]
 
     # Run the matcher model with GPU-resident tensors and retrieve keypoints and confidence scores
@@ -428,7 +428,7 @@ def render_topk_strip(
     )
     cv2.putText(
         canvas,
-        "ImagePreprocessor + L2Normalizer  ->  CosineSimilarity + TopK  ->  KeypointMatches + solve_pnp_ransac",
+        "PreprocessImage + L2Normalize  ->  CosineSimilarity + TopK  ->  KeypointMatches + solve_pnp_ransac",
         (padding, 54),
         cv2.FONT_HERSHEY_SIMPLEX,
         0.47,
@@ -569,7 +569,7 @@ def export_fused_ply(
 
     # Unproject both depth maps into 3D point clouds on GPU and convert to NumPy arrays
     height, width = database_depth.depth.shape[1:]
-    with DepthUnprojector(
+    with UnprojectDepth(
         height=height,
         width=width,
         intrinsics=intrinsics.matrix[0],
@@ -578,8 +578,8 @@ def export_fused_ply(
         flatten=True,
         providers=providers,
     ) as unprojector:
-        database_points = unprojector.run(database_depth.depth[0], sync=True).numpy()[0]
-        query_points = unprojector.run(query_depth.depth[0], sync=True).numpy()[0]
+        database_points = unprojector(database_depth.depth[0], sync=True).numpy()[0]
+        query_points = unprojector(query_depth.depth[0], sync=True).numpy()[0]
 
     # Align the database points into the query frame using the estimated 6-DoF transform and filter out invalid points
     valid_database = database_points[:, 2] > 0.0
@@ -624,14 +624,14 @@ def main() -> None:
 
 
     # Load DINOv2 descriptor model
-    descriptor_model = IOBindingRunner.from_model(args.descriptor_model, providers=args.providers)
+    descriptor_model = Session(args.descriptor_model, providers=args.providers)
     logger.info("Descriptor [%s]: %s -> %s", descriptor_model.device, descriptor_model.inputs, descriptor_model.outputs)
 
     descriptor_input = descriptor_model.input()
     hw = descriptor_input.shape[-2:]
 
     # Build a GPU preprocessor for DINOv2 descriptors, which expects 3-channel RGB images normalized to ImageNet statistics and resized to the model's input shape
-    descriptor_preprocessor = ImagePreprocessor(
+    descriptor_preprocessor = PreprocessImage(
         channels=3,
         mean=IMAGENET_MEAN,
         std=IMAGENET_STD,
@@ -642,11 +642,11 @@ def main() -> None:
     )
 
     # Load LoFTR matcher model
-    matcher_model = IOBindingRunner.from_model(args.matcher_model, providers=args.providers)
+    matcher_model = Session(args.matcher_model, providers=args.providers)
     logger.info("Matcher [%s]: %s -> %s", matcher_model.device, matcher_model.inputs, matcher_model.outputs)
 
     # For ELoFTR, the input is a batch of two grayscale images, so we use `channels=1` and `pad_to_multiple=32` to ensure the model's internal feature pyramid works correctly
-    matcher_preprocessor = ImagePreprocessor(
+    matcher_preprocessor = PreprocessImage(
         channels=1,
         pixel_scale=1.0 / 255.0,
         pad_to_multiple=32,
@@ -656,8 +656,8 @@ def main() -> None:
     logger.info("Matcher preprocessor: %s -> %s", matcher_preprocessor.inputs, matcher_preprocessor.outputs)
 
     # Build a GPU L2-normalizer, cosine similarity, and top-K operator for retrieval
-    normalizer = L2Normalizer(ndim=2, input_dtype=descriptor_input.dtype, providers=args.providers)
-    logger.info("L2Normalizer: %s -> %s", normalizer.inputs, normalizer.outputs)
+    normalizer = L2Normalize(ndim=2, input_dtype=descriptor_input.dtype, providers=args.providers)
+    logger.info("L2Normalize: %s -> %s", normalizer.inputs, normalizer.outputs)
 
     similarity = CosineSimilarity(providers=args.providers)
     logger.info("CosineSimilarity: %s -> %s", similarity.inputs, similarity.outputs)
@@ -676,15 +676,15 @@ def main() -> None:
         assert isinstance(database_embeddings.features, DeviceTensor)
 
         # Compute a normalized descriptor for the query image and normalize it for cosine similarity retrieval
-        query_tensor = descriptor_preprocessor.run(query_image, sync=False)
+        query_tensor = descriptor_preprocessor(query_image, sync=False)
         query_descriptor = descriptor_model.run({descriptor_input.name: query_tensor}, sync=False)[
             descriptor_model.output().name
         ]
-        normalized_query = normalizer.run(query_descriptor, sync=False)
+        normalized_query = normalizer(query_descriptor, sync=False)
 
         # Compute cosine similarity between query and database embeddings, then select top-K candidates
-        similarity_scores = similarity.run(normalized_query, database_embeddings.features, sync=False)
-        top_scores, top_indices = topk.run(similarity_scores, k=args.top_k, sync=True)
+        similarity_scores = similarity(normalized_query, database_embeddings.features, sync=False)
+        top_scores, top_indices = topk(similarity_scores, k=args.top_k, sync=True)
 
         # Match and verify each top-K candidate with calibrated RGB-D PnP RANSAC
         results: list[CandidateResult] = []

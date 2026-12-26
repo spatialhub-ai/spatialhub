@@ -10,7 +10,8 @@ from typing import Any
 import cv2
 import numpy as np
 
-from spatialhub.core.runtime import create_ort_session, resolve_model_path
+from spatialhub.core.loader import resolve_model_path
+from spatialhub.core.session import create_ort_session
 from spatialhub.structures import (
     CameraIntrinsics,
     InstanceSegmentation,

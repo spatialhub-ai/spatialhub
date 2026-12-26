@@ -53,7 +53,7 @@ BENCHMARK_DIR = Path(__file__).resolve().parent
 if str(BENCHMARK_DIR) not in sys.path:
     sys.path.insert(0, str(BENCHMARK_DIR))
 
-from spatialhub.core.runtime import resolve_model_path
+from spatialhub.core.loader import resolve_model_path
 from spatialhub.models.fastsam.adapter import FastSAMAdapter
 from spatialhub.utils import load_image
 from utils import collect_images, get_available_ort_providers

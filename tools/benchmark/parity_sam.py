@@ -55,7 +55,7 @@ if str(BENCHMARK_DIR) not in sys.path:
 from segment_anything import sam_model_registry
 from segment_anything.utils.onnx import SamOnnxModel
 
-from spatialhub.core.runtime import resolve_model_path
+from spatialhub.core.loader import resolve_model_path
 from spatialhub.models.sam.adapter import SAMAdapter
 from spatialhub.utils import load_image
 from utils import collect_images, get_available_ort_providers

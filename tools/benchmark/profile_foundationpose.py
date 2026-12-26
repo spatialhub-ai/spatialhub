@@ -22,7 +22,7 @@ BENCHMARK_DIR = Path(__file__).resolve().parent
 if str(BENCHMARK_DIR) not in sys.path:
     sys.path.insert(0, str(BENCHMARK_DIR))
 
-from spatialhub.core.runtime import resolve_model_path
+from spatialhub.core.loader import resolve_model_path
 from spatialhub.models.foundationpose.adapter import FoundationPoseAdapter
 from spatialhub.models.foundationpose.helper import guess_translation
 from spatialhub.utils import load_image, unproject_depth_map, scale_depth

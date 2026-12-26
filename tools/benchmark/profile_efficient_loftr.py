@@ -24,7 +24,7 @@ if str(BENCHMARK_DIR) not in sys.path:
 
 from spatialhub.models.efficient_loftr.adapter import EfficientLoFTRAdapter
 from spatialhub.utils import load_image
-from spatialhub.core.runtime import resolve_model_path
+from spatialhub.core.loader import resolve_model_path
 from spatialhub.utils.profiling import (
     BenchmarkStats,
     benchmark_callable,

@@ -21,7 +21,7 @@ BENCHMARK_DIR = Path(__file__).resolve().parent
 if str(BENCHMARK_DIR) not in sys.path:
     sys.path.insert(0, str(BENCHMARK_DIR))
 
-from spatialhub.core.runtime import resolve_model_path
+from spatialhub.core.loader import resolve_model_path
 from spatialhub.core.tensor import as_numpy
 from spatialhub.models.depth_anything_3.adapter import DepthAnything3Adapter
 from spatialhub.models.depth_anything_3.utils import align_nested_depth_np

@@ -62,7 +62,8 @@ if str(FOUNDATIONPOSE_UPSTREAM_DIR) not in sys.path:
 from learning.models.refine_network import RefineNet
 from learning.models.score_network import ScoreNetMultiPair
 
-from spatialhub.core.runtime import create_ort_session, resolve_model_path
+from spatialhub.core.loader import resolve_model_path
+from spatialhub.core.session import create_ort_session
 from spatialhub.models.foundationpose.adapter import FoundationPoseAdapter, make_crop_data_batch
 from spatialhub.models.foundationpose.helper import (
     egocentric_delta_pose_to_pose,

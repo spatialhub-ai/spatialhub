@@ -26,12 +26,12 @@ if str(PROJECT_ROOT / "src") not in sys.path:
 from spatialhub.core import (
     CudaGLBuffer,
     DeviceTensor,
-    IOBindingRunner,
+    Session,
     Transform2D,
     resolve_model_path,
     write_gl_buffer,
 )
-from spatialhub.graphops import DepthUnprojector, ImagePreprocessor
+from spatialhub.ops import PreprocessImage, UnprojectDepth
 from spatialhub.utils import load_image
 from spatialhub.utils.constants import IMAGENET_MEAN, IMAGENET_STD
 
@@ -213,7 +213,7 @@ class MonocularPointCloudStream:
             filename="da3_small.onnx",
         )
         depth_providers = self._resolve_depth_providers(providers, cuda_ep, sub_providers, trt_cache_dir)
-        self.depth_runner = IOBindingRunner.from_model(resolved_model, providers=depth_providers)
+        self.depth_runner = Session(resolved_model, providers=depth_providers)
 
         # inspect graph metadata so any monocular depth model works without code changes
         inputs_meta = self.depth_runner.session.get_inputs()
@@ -245,7 +245,7 @@ class MonocularPointCloudStream:
                 self.intrinsics_depth.astype(self.model_dtype).reshape(1, 1, 3, 3),
             )
 
-        self.depth_preproc = ImagePreprocessor(
+        self.depth_preproc = PreprocessImage(
             mean=IMAGENET_MEAN,
             std=IMAGENET_STD,
             pixel_scale=1.0 / 255.0,
@@ -253,7 +253,7 @@ class MonocularPointCloudStream:
             output_dtype=self.model_dtype,
             providers=sub_providers,
         )
-        self.unprojector = DepthUnprojector(
+        self.unprojector = UnprojectDepth(
             height=depth_h,
             width=depth_w,
             intrinsics=self.intrinsics_depth,
@@ -310,7 +310,7 @@ class MonocularPointCloudStream:
 
     def process_frame(self, image_rgb: np.ndarray) -> DeviceTensor:
         """Run depth estimation and GPU unprojection, updating OpenGL vertex/texture buffers."""
-        normalized_rgb = self.depth_preproc.run(image_rgb, sync=False)
+        normalized_rgb = self.depth_preproc(image_rgb, sync=False)
         depth_h, depth_w = self.depth_hw
         model_in = (
             normalized_rgb.view((1, 1, 3, depth_h, depth_w))
@@ -321,7 +321,7 @@ class MonocularPointCloudStream:
         feeds = {self._image_input_name: model_in, **self._static_feeds}
         depth_out = self.depth_runner.run(feeds, sync=False)
         depth_grid = depth_out[self._depth_output_name].view((1, 1, depth_h, depth_w))
-        points_3d = self.unprojector.run(depth_grid, sync=True)
+        points_3d = self.unprojector(depth_grid, sync=True)
 
         write_gl_buffer(self.vbo, points_3d, interop=self.vertex_interop)
         self.color_tex.write(np.ascontiguousarray(image_rgb, dtype=np.uint8).tobytes())

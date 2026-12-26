@@ -7,7 +7,8 @@ from typing import Any
 import cv2
 import numpy as np
 
-from spatialhub.core.runtime import create_ort_session, resolve_execution_providers, resolve_model_path
+from spatialhub.core.loader import resolve_execution_providers, resolve_model_path
+from spatialhub.core.session import create_ort_session
 from spatialhub.structures import FeatureEmbedding
 from spatialhub.utils import load_image, normalize_image, pad_to_square, to_color
 

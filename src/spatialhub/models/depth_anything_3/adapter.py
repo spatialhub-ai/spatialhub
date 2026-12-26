@@ -7,7 +7,8 @@ from typing import Any, Sequence
 import cv2
 import numpy as np
 
-from spatialhub.core.runtime import IOBindingRunner
+from spatialhub.core.loader import resolve_model_path
+from spatialhub.core.session import Session
 from spatialhub.core.tensor import DeviceTensor, as_numpy
 from spatialhub.structures import DepthMap
 from spatialhub.utils import scale_intrinsics, validate_array
@@ -193,17 +194,17 @@ class DepthAnything3Adapter:
 
         logger.info("Detected DA3 variant: %s", self.model_variant)
 
-        self.runners: list[IOBindingRunner] = []
+        self.runners: list[Session] = []
 
-        # Resolve and load ONNX runner(s) using core runtime helper
+        # Resolve and load ONNX session(s)
         for filename in models_to_load:
             file_path = Path(filename)
-            runner = IOBindingRunner.from_model(
+            resolved_path = resolve_model_path(
                 model_path=filename if file_path.exists() else None,
                 repo_id="SpatialHub/depth-anything-3-onnx",
                 filename=file_path.name,
-                providers=providers,
             )
+            runner = Session(resolved_path, providers=providers)
             self.runners.append(runner)
 
         # Preprocessing and Alignment Configs
@@ -418,10 +419,10 @@ class DepthAnything3Adapter:
 
     def _run_inference(
         self,
-        runner: IOBindingRunner,
+        runner: Session,
         np_inputs: dict[str, np.ndarray],
     ) -> dict[str, DeviceTensor]:
-        """Run inference pass on preprocessed arrays via IOBindingRunner."""
+        """Run inference pass on preprocessed arrays via `Session`."""
         return runner.run(
             {
                 "image": DeviceTensor(np_inputs["imgs"]),

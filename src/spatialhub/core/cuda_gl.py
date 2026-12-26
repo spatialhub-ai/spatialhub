@@ -15,7 +15,7 @@ from typing import Any, Literal
 
 import numpy as np
 
-from .tensor import DeviceTensor, MemoryFormat
+from .tensor import DeviceTensor
 
 logger = logging.getLogger(__name__)
 
@@ -195,8 +195,110 @@ def _raise_on_cuda_error(lib: ctypes.CDLL, status: int, op: str) -> None:
     raise RuntimeError(f"{op} failed with CUDA error {status}: {msg}")
 
 
+class CudaGLTensor:
+    """Non-owning CUDA view over a mapped OpenGL buffer or staging allocation."""
+
+    def __init__(
+        self,
+        ptr: int,
+        shape: tuple[int, ...],
+        dtype: np.dtype | type,
+        *,
+        device_id: int = 0,
+        owner: Any | None = None,
+        downloader: Any | None = None,
+    ) -> None:
+        if isinstance(ptr, (bool, np.bool_)) or not isinstance(ptr, (int, np.integer)):
+            raise TypeError(f"Pointer address must be an integer, got {type(ptr).__name__}")
+        addr = int(ptr)
+        if addr <= 0:
+            raise ValueError(f"Pointer address must be positive and non-null, got {addr}")
+        parsed_shape = tuple(int(dim) for dim in shape)
+        if any(dim < 0 for dim in parsed_shape):
+            raise ValueError(f"Tensor dimensions must be non-negative, got {parsed_shape}")
+
+        self._ptr = addr
+        self._shape = parsed_shape
+        self._dtype = np.dtype(dtype)
+        self._device_id = int(device_id)
+        self._owner = owner
+        self._downloader = downloader
+
+    @property
+    def shape(self) -> tuple[int, ...]:
+        """Tensor dimensions tuple."""
+        return self._shape
+
+    @property
+    def dtype(self) -> np.dtype:
+        """NumPy element data type."""
+        return self._dtype
+
+    @property
+    def ndim(self) -> int:
+        """Number of tensor dimensions."""
+        return len(self._shape)
+
+    @property
+    def size(self) -> int:
+        """Total number of elements."""
+        return int(np.prod(self._shape)) if self._shape else 1
+
+    @property
+    def nbytes(self) -> int:
+        """Total byte size of the mapped view."""
+        return self.size * self._dtype.itemsize
+
+    @property
+    def device(self) -> str:
+        """Memory device identifier (`'cuda'`)."""
+        return "cuda"
+
+    @property
+    def device_id(self) -> int:
+        """CUDA device ordinal."""
+        return self._device_id
+
+    @property
+    def is_cpu(self) -> bool:
+        """False for CUDA-mapped OpenGL storage."""
+        return False
+
+    @property
+    def is_gpu(self) -> bool:
+        """True for CUDA-mapped OpenGL storage."""
+        return True
+
+    def data_ptr(self) -> int:
+        """Return mapped CUDA device pointer, or raise if released."""
+        if self._ptr <= 0:
+            raise RuntimeError("Mapped CUDA-GL view has been released.")
+        return self._ptr
+
+    def numpy(self) -> np.ndarray:
+        """Download mapped CUDA memory to host NumPy array via `cudaMemcpy`."""
+        if self._ptr <= 0 or self._downloader is None:
+            raise RuntimeError("Cannot materialize released CudaGLTensor to host NumPy array.")
+        return self._downloader(self)
+
+    def __array__(self, dtype: np.dtype | None = None, copy: bool | None = None) -> np.ndarray:
+        """Support NumPy array conversion while enforcing NumPy 2.0 `copy=False` errors."""
+        if copy is False:
+            raise ValueError("Unable to avoid copy when converting GPU CudaGLTensor to NumPy array.")
+        arr = self.numpy()
+        if copy:
+            return np.array(arr, dtype=dtype, copy=True)
+        return arr.astype(dtype, copy=False) if dtype is not None else arr
+
+    def release(self) -> None:
+        """Invalidate pointer reference and release owner handle."""
+        self._ptr = 0
+        self._owner = None
+        self._downloader = None
+
+
 class _CudaGLResource:
-    """Shared lifecycle, mapping, DeviceTensor view, and host readback base for CUDA-GL resources."""
+    """Shared lifecycle, mapping, CudaGLTensor view, and host readback base for CUDA-GL resources."""
 
     def __init__(
         self,
@@ -285,25 +387,23 @@ class _CudaGLResource:
         self,
         shape: tuple[int, ...],
         dtype: np.dtype | type,
-        *,
-        memory_format: MemoryFormat = "nchw",
-    ) -> Generator[DeviceTensor, None, None]:
-        """Context manager yielding a mapped CUDA DeviceTensor and releasing/unmapping on exit."""
+    ) -> Generator[CudaGLTensor, None, None]:
+        """Context manager yielding a mapped CudaGLTensor and releasing/unmapping on exit."""
         already_mapped = self._mapped
         self.map()
-        tensor: DeviceTensor | None = None
+        tensor: CudaGLTensor | None = None
         try:
-            tensor = self.as_device_tensor(shape, dtype, memory_format=memory_format)
+            tensor = self.as_tensor(shape, dtype)
             yield tensor
         finally:
-            # invalidate DeviceTensor pointer before unmapping to prevent dangling gpu access
+            # invalidate pointer view before unmapping to prevent dangling gpu access
             if tensor is not None:
                 tensor.release()
             if not already_mapped:
                 self.unmap()
 
-    def _download_to_host(self, tensor: DeviceTensor) -> np.ndarray:
-        """Download a mapped CUDA DeviceTensor view to host memory via cudaMemcpy."""
+    def _download_to_host(self, tensor: CudaGLTensor) -> np.ndarray:
+        """Download a mapped CudaGLTensor view to host memory via cudaMemcpy."""
         if not self._mapped or self._resource.value is None:
             raise RuntimeError(f"Cannot download from an unmapped or released {type(self).__name__}.")
         out = np.empty(tensor.shape, dtype=tensor.dtype)
@@ -318,14 +418,12 @@ class _CudaGLResource:
             _raise_on_cuda_error(self._lib, status, "cudaMemcpy")
         return out
 
-    def as_device_tensor(
+    def as_tensor(
         self,
         shape: tuple[int, ...],
         dtype: np.dtype | type,
-        *,
-        memory_format: MemoryFormat = "nchw",
-    ) -> DeviceTensor:
-        """Return a non-owning CUDA DeviceTensor view over an already-mapped resource.
+    ) -> CudaGLTensor:
+        """Return a non-owning CudaGLTensor view over an already-mapped resource.
 
         Raises:
             RuntimeError: If the resource is released or not currently mapped.
@@ -334,34 +432,36 @@ class _CudaGLResource:
         if self._resource.value is None:
             raise RuntimeError(f"{type(self).__name__} has been released.")
         if not self._mapped:
-            raise RuntimeError(f"{type(self).__name__} must be mapped before creating a DeviceTensor view.")
+            raise RuntimeError(f"{type(self).__name__} must be mapped before creating a CudaGLTensor view.")
 
         required_bytes = (int(np.prod(shape)) if shape else 1) * np.dtype(dtype).itemsize
         if required_bytes > self._mapped_size:
             raise ValueError(
                 f"Requested view size ({required_bytes} bytes) exceeds mapped buffer size ({self._mapped_size} bytes)."
             )
-        return DeviceTensor.from_pointer(
+        return CudaGLTensor(
             self._mapped_ptr,
             shape=shape,
             dtype=dtype,
-            device="cuda",
             device_id=self._device_id,
-            memory_format=memory_format,
             owner=self,
-            host_downloader=self._download_to_host,
+            downloader=self._download_to_host,
         )
 
-    def _resolve_copy_source(self, src: DeviceTensor | int, nbytes: int | None) -> tuple[int, int]:
-        """Validate source DeviceTensor or raw pointer for device-to-device copy."""
+    def _resolve_copy_source(
+        self,
+        src: DeviceTensor | CudaGLTensor | int,
+        nbytes: int | None,
+    ) -> tuple[int, int]:
+        """Validate source CUDA tensor or raw pointer for device-to-device copy."""
         if self._access == "read_only":
             raise ValueError(f"Cannot copy into a {type(self).__name__} registered with access='read_only'.")
-        if isinstance(src, DeviceTensor):
+        if isinstance(src, (DeviceTensor, CudaGLTensor)):
             if src.device != "cuda":
-                raise ValueError(f"Expected a CUDA DeviceTensor source, got device='{src.device}'.")
+                raise ValueError(f"Expected a CUDA tensor source, got device='{src.device}'.")
             if src.device_id != self._device_id:
                 raise ValueError(
-                    f"Device mismatch: source DeviceTensor is on cuda:{src.device_id}, "
+                    f"Device mismatch: source tensor is on cuda:{src.device_id}, "
                     f"{type(self).__name__} is on cuda:{self._device_id}."
                 )
             src_ptr = src.data_ptr()
@@ -376,7 +476,7 @@ class _CudaGLResource:
             src_ptr = src
             copy_bytes = int(nbytes)
         else:
-            raise TypeError(f"Expected DeviceTensor or int pointer, got {type(src).__name__}")
+            raise TypeError(f"Expected DeviceTensor, CudaGLTensor, or int pointer, got {type(src).__name__}")
 
         if src_ptr <= 0:
             raise ValueError(f"Source device pointer must be positive, got {src_ptr}")
@@ -543,8 +643,8 @@ class CudaGLBuffer(_CudaGLResource):
         self._mapped_size = int(mapped_bytes.value)
         return self._mapped_ptr
 
-    def copy_from(self, src: DeviceTensor | int, nbytes: int | None = None) -> None:
-        """Copy device memory (cudaMemcpyDeviceToDevice) from a CUDA DeviceTensor or pointer into this buffer."""
+    def copy_from(self, src: DeviceTensor | CudaGLTensor | int, nbytes: int | None = None) -> None:
+        """Copy device memory (cudaMemcpyDeviceToDevice) from a CUDA tensor or pointer into this buffer."""
         src_ptr, copy_bytes = self._resolve_copy_source(src, nbytes)
         already_mapped = self._mapped
         dst_ptr = self.map()
@@ -727,33 +827,29 @@ class CudaGLTexture(_CudaGLResource):
             )
             _raise_on_cuda_error(self._lib, status, "cudaMemcpy2DToArray")
 
-    def as_device_tensor(
+    def as_tensor(
         self,
         shape: tuple[int, ...] | None = None,
         dtype: np.dtype | type | None = None,
-        *,
-        memory_format: MemoryFormat = "hwc",
-    ) -> DeviceTensor:
-        """Return a non-owning CUDA DeviceTensor view over the mapped linear staging buffer."""
+    ) -> CudaGLTensor:
+        """Return a non-owning CudaGLTensor view over the mapped linear staging buffer."""
         resolved_shape = self.shape if shape is None else shape
         resolved_dtype = self._dtype if dtype is None else dtype
-        return super().as_device_tensor(resolved_shape, resolved_dtype, memory_format=memory_format)
+        return super().as_tensor(resolved_shape, resolved_dtype)
 
     @contextmanager
     def mapped_tensor(
         self,
         shape: tuple[int, ...] | None = None,
         dtype: np.dtype | type | None = None,
-        *,
-        memory_format: MemoryFormat = "hwc",
-    ) -> Generator[DeviceTensor, None, None]:
-        """Context manager yielding a mapped CUDA DeviceTensor for the texture and unmapping on exit."""
+    ) -> Generator[CudaGLTensor, None, None]:
+        """Context manager yielding a mapped CudaGLTensor for the texture and unmapping on exit."""
         resolved_shape = self.shape if shape is None else shape
         resolved_dtype = self._dtype if dtype is None else dtype
-        with super().mapped_tensor(resolved_shape, resolved_dtype, memory_format=memory_format) as tensor:
+        with super().mapped_tensor(resolved_shape, resolved_dtype) as tensor:
             yield tensor
 
-    def copy_from(self, src: DeviceTensor | int, nbytes: int | None = None) -> None:
+    def copy_from(self, src: DeviceTensor | CudaGLTensor | int, nbytes: int | None = None) -> None:
         """Copy linear CUDA device memory directly into this OpenGL texture via cudaMemcpy2DToArray."""
         src_ptr, copy_bytes = self._resolve_copy_source(src, nbytes)
         if copy_bytes > self._total_bytes:
@@ -794,11 +890,11 @@ class CudaGLTexture(_CudaGLResource):
 
 def write_gl_buffer(
     gl_buffer: Any,
-    tensor: DeviceTensor,
+    tensor: DeviceTensor | CudaGLTensor,
     *,
     interop: CudaGLBuffer | None = None,
 ) -> None:
-    """Upload a DeviceTensor to a ModernGL Buffer using CUDA-GL interop when available, else host write."""
+    """Upload a tensor to a ModernGL Buffer using CUDA-GL interop when available, else host write."""
     if interop is not None and tensor.device == "cuda":
         interop.copy_from(tensor)
         return
@@ -808,6 +904,7 @@ def write_gl_buffer(
 
 __all__ = [
     "CudaGLBuffer",
+    "CudaGLTensor",
     "CudaGLTexture",
     "write_gl_buffer",
 ]

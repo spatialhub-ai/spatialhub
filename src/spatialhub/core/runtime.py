@@ -35,6 +35,17 @@ class TensorSpec:
     dtype: np.dtype | str
 
 
+def _is_raw_device_buffer(value: Any) -> bool:
+    """Return True for external device views (e.g. CudaGLTensor) exposing pointer and shape metadata."""
+    return (
+        not isinstance(value, (DeviceTensor, np.ndarray, ort.OrtValue))
+        and callable(getattr(value, "data_ptr", None))
+        and hasattr(value, "shape")
+        and hasattr(value, "dtype")
+        and hasattr(value, "device")
+    )
+
+
 def _find_tensor_spec(specs: tuple[TensorSpec, ...], key: str | int, kind: str) -> TensorSpec:
     """Resolve a `TensorSpec` by positional index or exact tensor name."""
     if isinstance(key, int) and not isinstance(key, bool):
@@ -538,9 +549,9 @@ class IOBindingRunner:
             raise ValueError(f"Unknown input node '{name}'. Valid model inputs are: {self.input_names}")
         self._require_open()
 
-        dt = as_device_tensor(tensor)
+        dt = tensor if _is_raw_device_buffer(tensor) else as_device_tensor(tensor)
 
-        if dt.ort_value is not None:
+        if isinstance(dt, DeviceTensor) and dt.ort_value is not None:
             self.io_binding.bind_ortvalue_input(name, dt.ort_value)
             self._pinned_inputs[name] = dt
             return
@@ -549,8 +560,8 @@ class IOBindingRunner:
             self.io_binding.bind_input(
                 name=name,
                 device_type=dt.device,
-                device_id=dt.device_id,
-                element_type=dt.dtype.type,
+                device_id=getattr(dt, "device_id", 0),
+                element_type=np.dtype(dt.dtype).type,
                 shape=list(dt.shape),
                 buffer_ptr=dt.data_ptr(),
             )
@@ -590,28 +601,24 @@ class IOBindingRunner:
         target_device_id = self._default_device_id(target_device, device_id)
 
         if buffer is not None:
-            if not isinstance(buffer, DeviceTensor):
+            if not isinstance(buffer, DeviceTensor) and not _is_raw_device_buffer(buffer):
                 raise TypeError(
                     f"Unsupported output buffer type: {type(buffer).__name__}. "
                     "Expected DeviceTensor or None."
                 )
-            is_full_ort_value = (
-                buffer.ort_value is not None
-                and buffer.byte_offset == 0
-                and tuple(buffer.ort_value.shape()) == buffer.shape
-            )
+            is_full_ort_value = isinstance(buffer, DeviceTensor) and buffer.ort_value is not None
             if is_full_ort_value:
                 resolved_dev = buffer.device if buffer.device in VALID_IO_DEVICES else target_device
                 resolved_dev_id = 0 if resolved_dev == "cpu" else buffer.device_id
                 self.io_binding.bind_ortvalue_output(name, buffer.ort_value)
             elif buffer.device == "cuda":
                 resolved_dev = buffer.device
-                resolved_dev_id = buffer.device_id
+                resolved_dev_id = getattr(buffer, "device_id", 0)
                 self.io_binding.bind_output(
                     name=name,
                     device_type=buffer.device,
-                    device_id=buffer.device_id,
-                    element_type=buffer.dtype.type,
+                    device_id=resolved_dev_id,
+                    element_type=np.dtype(buffer.dtype).type,
                     shape=list(buffer.shape),
                     buffer_ptr=buffer.data_ptr(),
                 )
@@ -662,7 +669,10 @@ class IOBindingRunner:
         target_out_dev = self._resolve_device(output_device)
 
         if feed_dict is not None:
-            normalized_feed = {name: as_device_tensor(val) for name, val in feed_dict.items()}
+            normalized_feed = {
+                name: (val if _is_raw_device_buffer(val) else as_device_tensor(val))
+                for name, val in feed_dict.items()
+            }
             current_sigs = {name: self._input_signature(dt) for name, dt in normalized_feed.items()}
             self.io_binding.clear_binding_inputs()
             self._pinned_inputs.clear()
@@ -704,7 +714,7 @@ class IOBindingRunner:
         for i, name in enumerate(self._bound_output_names):
             val = ort_outputs[i]
             _, out_device_id = self._bound_output_targets.get(name, default_out_target)
-            out_dict[name] = DeviceTensor.from_ortvalue(val, device_id=out_device_id)
+            out_dict[name] = DeviceTensor(val, device_id=out_device_id)
         return out_dict
 
     def close(self) -> None:

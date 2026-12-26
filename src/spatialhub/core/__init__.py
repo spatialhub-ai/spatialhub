@@ -13,7 +13,7 @@ from .runtime import (
     resolve_execution_providers,
     resolve_model_path,
 )
-from .tensor import DeviceTensor, MemoryFormat, as_device_tensor, as_numpy
+from .tensor import DeviceTensor, as_device_tensor, as_numpy
 from .view import Transform2D
 
 __all__ = [
@@ -24,7 +24,6 @@ __all__ = [
     "GraphOp",
     "GraphTensor",
     "IOBindingRunner",
-    "MemoryFormat",
     "TensorPool",
     "TensorSpec",
     "Transform2D",
